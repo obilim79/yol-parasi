@@ -45,7 +45,8 @@ import {
   Disc,
   Calculator,
   Radio,
-  Zap
+  Zap,
+  Compass
 } from 'lucide-react';
 import {
   DEFAULT_FUEL_PRICES,
@@ -57,6 +58,8 @@ import {
   CITY_DISTRICTS_DB,
   VEHICLE_DATABASE
 } from './data/turkeyData';
+import LocationAutocomplete from './components/LocationAutocomplete';
+import LiveNavigationView from './components/LiveNavigationView';
 
 // ============================================================================
 // 1. YARDIMCI HESAPLAMA FONKSİYONLARI (CANLI TARİFELERLE ÇALIŞIR)
@@ -878,11 +881,12 @@ export default function App() {
   const [nearbyStops, setNearbyStops] = useState([]);
   const [stopsLoading, setStopsLoading] = useState(false);
 
-  // OSRM Canlı Karayolu
+  // OSRM Canlı Karayolu & Adım Adım Yol Tarifi
   const [osrmData, setOsrmData] = useState({
     distanceKm: null,
     durationMin: null,
     polyline: [],
+    steps: [],
     loading: false,
     isFallback: false
   });
@@ -1118,43 +1122,33 @@ export default function App() {
     setFuelManuallyEdited(false);
   };
 
-  // Canlı OpenStreetMap Nominatim Mahalle Arama
-  const searchNeighborhoodLive = async (side) => {
-    const query = side === 'from' ? fromCustomSearch : toCustomSearch;
-    const city = side === 'from' ? fromCity : toCity;
-    const district = side === 'from' ? fromDistrict : toDistrict;
-    if (!query || query.trim().length < 2) return;
+  // Konum Servisi / Otomatik Doldurma Handler (GPS & Canlı Adres Arama)
+  const handleAutoFillLocation = (side, loc) => {
+    if (!loc) return;
+    const resolvedCoord = {
+      lat: Number(loc.lat),
+      lng: Number(loc.lng),
+      urbanExitKm: 8.5
+    };
+    const validProv = TURKEY_PROVINCES.some((p) => p.name === loc.province)
+      ? loc.province
+      : side === 'from'
+      ? fromCity
+      : toCity;
 
-    if (side === 'from') setFromSearchLoading(true);
-    else setToSearchLoading(true);
-    setApiNotice('');
-
-    try {
-      const q = encodeURIComponent(`${query.trim()}, ${district}, ${city}, Türkiye`);
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${q}`);
-      const data = await res.json();
-      if (data?.[0]?.lat && data?.[0]?.lon) {
-        const resolved = {
-          lat: parseFloat(data[0].lat),
-          lng: parseFloat(data[0].lon),
-          urbanExitKm: 8.5
-        };
-        const label = `${query.trim()} (Canlı Konum)`;
-        if (side === 'from') {
-          setFromCustomCoord(resolved);
-          setFromNeighborhood(label);
-        } else {
-          setToCustomCoord(resolved);
-          setToNeighborhood(label);
-        }
-      } else {
-        setApiNotice(`"${query.trim()}" için canlı koordinat bulunamadı; ilçe merkez koordinatı korunuyor.`);
-      }
-    } catch {
-      setApiNotice('Konum arama servisine şu an ulaşılamıyor; yerel mahalle veritabanı aktif.');
-    } finally {
-      if (side === 'from') setFromSearchLoading(false);
-      else setToSearchLoading(false);
+    if (side === 'from') {
+      setFromCity(validProv);
+      setFromDistrict(loc.district || 'Merkez');
+      setFromNeighborhood(loc.neighborhood || loc.fullLabel || 'Seçili Konum');
+      setFromCustomCoord(resolvedCoord);
+      setFuelManuallyEdited(false);
+    } else {
+      setToCity(validProv);
+      setToDistrict(loc.district || 'Merkez');
+      setToNeighborhood(loc.neighborhood || loc.fullLabel || 'Seçili Konum');
+      setToCustomCoord(resolvedCoord);
+      if (validProv === 'İstanbul') setDestParkingZoneId('ispark_1');
+      else setDestParkingZoneId('bursa_local');
     }
   };
 
@@ -1167,11 +1161,36 @@ export default function App() {
     [toCity, toDistrict, toNeighborhood, toCustomCoord]
   );
 
-  // OSRM Canlı Karayolu Rotası
+  // OSRM Canlı Karayolu Rotası + Adım Adım Türkçe Yol Tarifi (/api/route/directions)
   useEffect(() => {
     let cancelled = false;
     const fetchOsrm = async () => {
       setOsrmData((prev) => ({ ...prev, loading: true }));
+      try {
+        const qs = new URLSearchParams({
+          fromLat: String(fromCoord.lat),
+          fromLng: String(fromCoord.lng),
+          toLat: String(toCoord.lat),
+          toLng: String(toCoord.lng)
+        });
+        const res = await fetch(`/api/route/directions?${qs.toString()}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled && Array.isArray(data?.polyline) && data.polyline.length >= 2) {
+            setOsrmData({
+              distanceKm: data.distanceKm,
+              durationMin: data.durationMin,
+              polyline: data.polyline,
+              steps: Array.isArray(data.steps) ? data.steps : [],
+              loading: false,
+              isFallback: false
+            });
+            return;
+          }
+        }
+      } catch {
+        // Direct OSRM fallback below
+      }
       try {
         const url = `https://router.project-osrm.org/route/v1/driving/${fromCoord.lng},${fromCoord.lat};${toCoord.lng},${toCoord.lat}?overview=full&geometries=geojson`;
         const res = await fetch(url);
@@ -1183,13 +1202,14 @@ export default function App() {
             distanceKm: Number((route.distance / 1000).toFixed(1)),
             durationMin: Math.round(route.duration / 60),
             polyline: coords,
+            steps: [],
             loading: false,
             isFallback: false
           });
           return;
         }
       } catch {
-        // Fallback
+        // Haversine fallback below
       }
       if (!cancelled) {
         const air = calculateHaversineKm(fromCoord.lat, fromCoord.lng, toCoord.lat, toCoord.lng);
@@ -1201,6 +1221,7 @@ export default function App() {
             [fromCoord.lat, fromCoord.lng],
             [toCoord.lat, toCoord.lng]
           ],
+          steps: [],
           loading: false,
           isFallback: true
         });
@@ -2210,7 +2231,7 @@ export default function App() {
 
             <button
               onClick={() => setActiveNavTab('wizard')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
                 activeNavTab === 'wizard'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : darkMode
@@ -2219,12 +2240,26 @@ export default function App() {
               }`}
             >
               <Calculator className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Rota Sihirbazı</span>
+              <span className="hidden md:inline">Rota Sihirbazı</span>
+            </button>
+
+            <button
+              onClick={() => setActiveNavTab('navigation')}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
+                activeNavTab === 'navigation'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : darkMode
+                  ? 'bg-slate-900 border border-slate-800 text-sky-400 hover:border-sky-500/50'
+                  : 'bg-sky-50 border border-sky-200 text-sky-700'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Canlı Navigasyon</span>
             </button>
 
             <button
               onClick={() => setActiveNavTab('prices')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
                 activeNavTab === 'prices'
                   ? 'bg-amber-600 text-white shadow-sm'
                   : darkMode
@@ -2281,6 +2316,34 @@ export default function App() {
           </div>
         )}
       </header>
+
+      {/* ====================================================================== */}
+      {/* CANLI NAVİGASYON & TAKSİMETRE SEKMESİ                                  */}
+      {/* ====================================================================== */}
+      {activeNavTab === 'navigation' && (
+        <LiveNavigationView
+          darkMode={darkMode}
+          fromCity={fromCity}
+          toCity={toCity}
+          fromLabel={`${fromCity} / ${fromDistrict} / ${fromNeighborhood}`}
+          toLabel={`${toCity} / ${toDistrict} / ${toNeighborhood}`}
+          fromCoord={fromCoord}
+          toCoord={toCoord}
+          osrmDirections={osrmData}
+          liveTollGates={liveTollGates}
+          calculationResult={calculationResult}
+          selectedOptionId={selectedOptionId}
+          setSelectedOptionId={setSelectedOptionId}
+          trafficLevel={trafficLevel}
+          ownershipCostPerKm={ownershipCostPerKm}
+          isRoundTrip={isRoundTrip}
+          adultCount={adultCount}
+          childCount={childCount}
+          discountedCount={discountedCount}
+          extraLuggageCount={extraLuggageCount}
+          onBackToWizard={() => setActiveNavTab('wizard')}
+        />
+      )}
 
       {/* ====================================================================== */}
       {/* FİYATLAR SEKMESİ (ANLIK CANLI KAYNAKLAR + MANUEL DÜZENLEME)            */}
@@ -3140,7 +3203,19 @@ export default function App() {
               </div>
 
               <section className={`p-5 rounded-2xl border space-y-4 ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400 mb-1.5">
+                    Konum Servisinden Otomatik Doldur (GPS veya Canlı Adres Ara)
+                  </div>
+                  <LocationAutocomplete
+                    side="from"
+                    darkMode={darkMode}
+                    accentColor="emerald"
+                    onSelectLocation={(loc) => handleAutoFillLocation('from', loc)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div>
                     <label className="text-[11px] font-bold opacity-75 block mb-1">Kalkış İli (81 İl)</label>
                     <select
@@ -3171,11 +3246,14 @@ export default function App() {
                       {getDistrictsForProvince(fromCity).map((d) => (
                         <option key={d} value={d}>{d}</option>
                       ))}
+                      {!getDistrictsForProvince(fromCity).includes(fromDistrict) && (
+                        <option value={fromDistrict}>{fromDistrict}</option>
+                      )}
                     </select>
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold opacity-75 block mb-1">Kalkış Mahallesi</label>
+                    <label className="text-[11px] font-bold opacity-75 block mb-1">Kalkış Mahallesi / Adres</label>
                     <select
                       value={fromNeighborhood}
                       onChange={(e) => {
@@ -3187,28 +3265,11 @@ export default function App() {
                       {getNeighborhoodsForDistrict(fromCity, fromDistrict).map((n) => (
                         <option key={n} value={n}>{n}</option>
                       ))}
-                      {fromCustomCoord && <option value={fromNeighborhood}>{fromNeighborhood}</option>}
+                      {!getNeighborhoodsForDistrict(fromCity, fromDistrict).includes(fromNeighborhood) && (
+                        <option value={fromNeighborhood}>{fromNeighborhood}</option>
+                      )}
                     </select>
                   </div>
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder={`${fromDistrict} içinde farklı mahalle veya sokak ara...`}
-                    value={fromCustomSearch}
-                    onChange={(e) => setFromCustomSearch(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && searchNeighborhoodLive('from')}
-                    className={`flex-1 px-3 py-2 rounded-xl text-xs border ${darkMode ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
-                  />
-                  <button
-                    onClick={() => searchNeighborhoodLive('from')}
-                    disabled={fromSearchLoading}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    {fromSearchLoading ? 'Aranıyor...' : 'Konum Bul'}
-                  </button>
                 </div>
               </section>
 
@@ -3346,7 +3407,19 @@ export default function App() {
               </div>
 
               <section className={`p-5 rounded-2xl border space-y-4 ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-400 mb-1.5">
+                    Varış Adresini Otomatik Doldur (Canlı Adres Ara veya GPS)
+                  </div>
+                  <LocationAutocomplete
+                    side="to"
+                    darkMode={darkMode}
+                    accentColor="rose"
+                    onSelectLocation={(loc) => handleAutoFillLocation('to', loc)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div>
                     <label className="text-[11px] font-bold opacity-75 block mb-1">Varış İli (81 İl)</label>
                     <select
@@ -3377,11 +3450,14 @@ export default function App() {
                       {getDistrictsForProvince(toCity).map((d) => (
                         <option key={d} value={d}>{d}</option>
                       ))}
+                      {!getDistrictsForProvince(toCity).includes(toDistrict) && (
+                        <option value={toDistrict}>{toDistrict}</option>
+                      )}
                     </select>
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold opacity-75 block mb-1">Varış Mahallesi</label>
+                    <label className="text-[11px] font-bold opacity-75 block mb-1">Varış Mahallesi / Adres</label>
                     <select
                       value={toNeighborhood}
                       onChange={(e) => {
@@ -3393,28 +3469,11 @@ export default function App() {
                       {getNeighborhoodsForDistrict(toCity, toDistrict).map((n) => (
                         <option key={n} value={n}>{n}</option>
                       ))}
-                      {toCustomCoord && <option value={toNeighborhood}>{toNeighborhood}</option>}
+                      {!getNeighborhoodsForDistrict(toCity, toDistrict).includes(toNeighborhood) && (
+                        <option value={toNeighborhood}>{toNeighborhood}</option>
+                      )}
                     </select>
                   </div>
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder={`${toDistrict} içinde farklı mahalle, cadde veya nokta ara...`}
-                    value={toCustomSearch}
-                    onChange={(e) => setToCustomSearch(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && searchNeighborhoodLive('to')}
-                    className={`flex-1 px-3 py-2 rounded-xl text-xs border ${darkMode ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
-                  />
-                  <button
-                    onClick={() => searchNeighborhoodLive('to')}
-                    disabled={toSearchLoading}
-                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    {toSearchLoading ? 'Aranıyor...' : 'Konum Bul'}
-                  </button>
                 </div>
               </section>
 
@@ -4385,16 +4444,28 @@ export default function App() {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-80">
                         <span>{opt.reason}</span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedOptionId(opt.id);
-                            setStep(7);
-                          }}
-                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold"
-                        >
-                          Fişi &amp; Haritayı Aç →
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedOptionId(opt.id);
+                              setActiveNavTab('navigation');
+                            }}
+                            className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold flex items-center gap-1"
+                          >
+                            <Compass className="w-3.5 h-3.5" /> Canlı Navigasyon
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedOptionId(opt.id);
+                              setStep(7);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold"
+                          >
+                            Fişi &amp; Haritayı Aç →
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -4418,6 +4489,13 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => setActiveNavTab('navigation')}
+                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition"
+                  >
+                    <Compass className="w-4 h-4" /> Canlı Navigasyonu Başlat (Taksimetre)
+                  </button>
+
                   <button
                     onClick={handleCopyShareUrl}
                     className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${

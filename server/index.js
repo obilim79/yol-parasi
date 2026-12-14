@@ -11,6 +11,11 @@ import {
   fetchLiveParking,
   fetchLiveTransit
 } from './priceService.js';
+import {
+  searchTurkeyLocations,
+  reverseGeocodeTurkey,
+  fetchOsrmDirections
+} from './geoService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,6 +96,47 @@ app.get('/api/prices/transit', async (req, res) => {
     res.json(await fetchLiveTransit(force));
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Live Location Autocomplete (Turkey)
+app.get('/api/geo/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '');
+    const limit = Math.min(10, Math.max(1, Number(req.query.limit || 7)));
+    const results = await searchTurkeyLocations(q, limit);
+    res.json({ query: q, results });
+  } catch (err) {
+    res.status(500).json({ error: 'Konum araması başarısız', detail: err.message, results: [] });
+  }
+});
+
+// Live GPS Reverse Geocoding -> Province / District / Neighborhood
+app.get('/api/geo/reverse', async (req, res) => {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    const location = await reverseGeocodeTurkey(lat, lng);
+    res.json({ ok: true, location });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: 'GPS konumu çözümlenemedi', detail: err.message });
+  }
+});
+
+// Live OSRM Turn-by-Turn Turkish Directions
+app.get('/api/route/directions', async (req, res) => {
+  try {
+    const data = await fetchOsrmDirections({
+      fromLat: req.query.fromLat,
+      fromLng: req.query.fromLng,
+      toLat: req.query.toLat,
+      toLng: req.query.toLng,
+      viaLat: req.query.viaLat,
+      viaLng: req.query.viaLng
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: 'Yol tarifi alınamadı', detail: err.message });
   }
 });
 
