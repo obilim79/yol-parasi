@@ -140,6 +140,77 @@ app.get('/api/route/directions', async (req, res) => {
   }
 });
 
+// Server-side GeoIP fallback when browser Geolocation API is unavailable/blocked
+app.get('/api/geo/ip', async (req, res) => {
+  try {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const rawIp = fwd || req.socket?.remoteAddress || '';
+    const isPrivate =
+      !rawIp ||
+      rawIp === '::1' ||
+      rawIp.startsWith('127.') ||
+      rawIp.startsWith('10.') ||
+      rawIp.startsWith('192.168.') ||
+      rawIp.startsWith('::ffff:127.') ||
+      rawIp.startsWith('::ffff:10.') ||
+      rawIp.startsWith('::ffff:192.168.');
+    const ipParam = isPrivate ? '' : encodeURIComponent(rawIp.replace(/^::ffff:/, ''));
+
+    const providers = [
+      ipParam ? `https://ipwho.is/${ipParam}` : 'https://ipwho.is/',
+      ipParam ? `https://ipapi.co/${ipParam}/json/` : 'https://ipapi.co/json/'
+    ];
+
+    for (const url of providers) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const upstream = await fetch(url, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'YolParasiApp/2.0' }
+        });
+        clearTimeout(timer);
+        if (!upstream.ok) continue;
+        const data = await upstream.json();
+        const lat = Number(data.latitude ?? data.lat);
+        const lng = Number(data.longitude ?? data.lon);
+        const countryCode = String(data.country_code || data.countryCode || '').toUpperCase();
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          const inTurkey =
+            countryCode === 'TR' || (lat >= 35.5 && lat <= 42.5 && lng >= 25.5 && lng <= 45.0);
+          if (inTurkey) {
+            let loc = null;
+            try {
+              loc = await reverseGeocodeTurkey(lat, lng);
+            } catch {
+              loc = {
+                province: data.region || data.city || 'İstanbul',
+                district: data.city || 'Merkez',
+                neighborhood: `${data.city || 'Merkez'} (Ağ Konumu)`,
+                shortLabel: `${data.city || 'Merkez'} — ${data.region || 'Türkiye'}`,
+                lat,
+                lng
+              };
+            }
+            return res.json({ ok: true, source: 'ip', inTurkey: true, location: loc });
+          }
+          return res.json({
+            ok: false,
+            inTurkey: false,
+            countryCode,
+            error: 'Ağ konumu Türkiye dışında görünüyor'
+          });
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return res.json({ ok: false, error: 'Ağ konum servisine erişilemedi' });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // Same-origin cached OpenStreetMap tile proxy for Canvas Animation & GIF/Video Export
 const tileCache = new Map();
 app.get('/api/map/tile/:z/:x/:y.png', async (req, res) => {

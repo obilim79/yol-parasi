@@ -4,11 +4,12 @@ Türkiye'nin 81 ilinde **akaryakıt, elektrikli araç (AC/DC) şarj, KGM köprü
 
 ## Öne Çıkan Özellikler
 
-- **Konum Servislerinden Otomatik Doldurma:** Tarayıcı GPS (`Konumumu Bul`) ile ters geocoding (`/api/geo/reverse`) ve 81 il + mahalle + havalimanı + YHT garı destekli canlı adres otomatik tamamlama (`/api/geo/search`).
-- **Canlı Multimodal Navigasyon & Yol Tarifi:** Otoyol/köprü/gişe (OSRM gerçek adım adım Türkçe yol tarifi — `/api/route/directions`), arabalı vapur/feribot, BUDO/İDO deniz otobüsü, uçak + havalimanı transferi, TCDD YHT, otobüs + metro, Park Et & Devam Et ve ticari taksi modları için adım adım yönlendirme ve Türkçe sesli yol tarifi.
-- **Canlı Taksimetre Maliyet Sayacı:** Yol aldıkça yakıt/EV/taksimetre maliyetini anlık artıran, köprü/otoyol gişeleri, feribot iskeleleri ve toplu taşıma binişlerinde ücreti anında yansıtan gerçek GPS (`watchPosition`) ve hızlandırılmış simülasyon (`1x / 10x / 30x / 80x`) modu.
-- **Konuma Göre Rota Animasyon Stüdyosu & Hızlı Önizleme:** Adım 7 (Sonuç) ekranında canlı hızlı önizleme ve Canlı Navigasyon altında tam dışa aktarma stüdyosu (`9:16`, `16:9`, `1:1`, `4:5`, `3:4` kadraj; `GIF`, `MP4`, `WEBM` çıktı; `3–30 sn` süre; dönen araç/kamyon/otobüs/feribot/tren/uçak ikonları ve canlı maliyet HUD'u).
-- **Kamyon / TIR, Otobüs, Ticari Lastik & Yük (Ton) Hesaplayıcı:** Türkiye'deki popüler kamyon/TIR (Ford F-MAX, Actros, Scania, Volvo FH, MAN TGX, DAF XF, Iveco S-Way, Isuzu NPR) ve otobüs/midibüs (Travego, Tourismo, Setra, Lion's Coach, Temsa Maraton/Prestij, Otokar Sultan, Isuzu Novo) modelleri; KGM 1–6. aks sınıfları, `4–12` adet ticari lastik aşınması ve yük tonajına göre ek yakıt ile `₺/ton` taşıma maliyeti hesaplaması.
+- **Sade Tam Ekran Harita Odaklı Navigasyon Arayüzü:** Tek ekranda `Rota`, `Rotalar (10 adet)`, `Garajım` ve `Tarifeler` sekmeleri; sürüklenebilir A/B pinleri ve haritadan tek tıkla konum seçimi.
+- **Kayıtlı 10 Güzergâh (İsim + 12 Simge · Ev ↔ İş):** En fazla 10 sık kullanılan rotayı özel isim ve simgeyle (`Ev`, `İş`, `Ev ↔ İş`, `Okul`, `Havalimanı`, `Tatil`, `Kamyon` vb.) kalıcı olarak kaydetme, tek tıkla yükleme, dönüş yönünde ters çevirme, yeniden adlandırma ve silme.
+- **Araç Garajı (Otomobil, Kamyon/TIR, Otobüs + Lastik & Yük):** Kendi araçlarınızı takma adıyla garajınıza kaydedin; popüler kamyon/TIR (Ford F-MAX, Actros, Scania, Volvo FH, MAN TGX, DAF XF, Iveco S-Way, Isuzu NPR) ve otobüs/midibüs (Travego, Tourismo, Setra, Lion's Coach, Temsa, Otokar, Isuzu Novo) modelleri, `4–12` lastik aşınması, KGM 1–6. aks sınıfları ve yük tonajına (`₺/ton`) göre yakıt/maliyet hesaplaması.
+- **Çok Katmanlı GPS & Konum Bulma:** 2 aşamalı tarayıcı GPS (`highAccuracy` → ağ hassasiyeti), sunucu GeoIP yedeği (`/api/geo/ip`), 3 katmanlı ters geocoding (`/api/geo/reverse` → Nominatim → çevrimdışı Türkiye eşleşmesi) ve haritaya dokunarak anında nokta seçimi.
+- **Canlı Navigasyon & Haritada İzlenen Taksimetre:** Yol aldıkça kilometreye göre gerçek zamanlı artan maliyet sayacı (`₺`), köprü/gişe/feribot geçiş bildirimleri, haritada hareket eden araç & maliyet balonu, geçilen parlak rota izi, Türkçe sesli yol tarifi, gerçek GPS (`watchPosition`) ve hızlandırılmış simülasyon (`1x / 10x / 30x / 80x`).
+- **Konuma Göre Rota Animasyon Stüdyosu (`GIF / MP4 / WEBM`):** `9:16`, `16:9`, `1:1`, `4:5`, `3:4` kadraj ve `3–30 sn` süre seçenekleriyle gerçek harita karoları üzerinde dönen araç animasyonu ve GIF/video dışa aktarma.
 
 ## Canlı Veri Kaynakları (`/api/*`)
 
@@ -18,7 +19,7 @@ Türkiye'nin 81 ilinde **akaryakıt, elektrikli araç (AC/DC) şarj, KGM köprü
 - **Otopark:** İSPARK canlı saatlik/günlük tarife endeksi (`/api/prices/parking`)
 - **Otobüs & Metro:** İstanbulkart (İETT/Metro), BURULAŞ (BursaRay/Tramvay/Otobüs), Ankara EGO, İzmirim Kart (`/api/prices/transit`)
 - **Birleşik Senkronizasyon:** `/api/prices/all?fromCity=Bursa&toCity=İstanbul&force=1`
-- **Konum, Yol Tarifi & Harita Karosu:** `/api/geo/search`, `/api/geo/reverse`, `/api/route/directions`, `/api/map/tile/:z/:x/:y.png`
+- **Konum, GeoIP, Yol Tarifi & Harita Karosu:** `/api/geo/search`, `/api/geo/reverse`, `/api/geo/ip`, `/api/route/directions`, `/api/map/tile/:z/:x/:y.png`
 
 ## Kurulum & Çalıştırma
 
