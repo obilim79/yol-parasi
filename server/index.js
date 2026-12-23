@@ -140,6 +140,79 @@ app.get('/api/route/directions', async (req, res) => {
   }
 });
 
+// Same-origin cached OpenStreetMap tile proxy for Canvas Animation & GIF/Video Export
+const tileCache = new Map();
+app.get('/api/map/tile/:z/:x/:y.png', async (req, res) => {
+  const z = Number(req.params.z);
+  const x = Number(req.params.x);
+  const y = Number(req.params.y);
+  if (
+    !Number.isInteger(z) ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    z < 0 ||
+    z > 18 ||
+    x < 0 ||
+    y < 0
+  ) {
+    return res.status(400).send('Invalid tile coordinates');
+  }
+
+  const key = `${z}/${x}/${y}`;
+  const cached = tileCache.get(key);
+  if (cached) {
+    res.setHeader('Content-Type', cached.contentType || 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    return res.send(cached.buf);
+  }
+
+  try {
+    const candidates = [
+      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
+      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`
+    ];
+
+    let lastStatus = 502;
+    for (const tileUrl of candidates) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const upstream = await fetch(tileUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'image/jpeg,image/png,image/*,*/*;q=0.8'
+          }
+        });
+        clearTimeout(timer);
+
+        if (upstream.ok) {
+          const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length < 500) continue;
+          if (tileCache.size > 600) {
+            const firstKey = tileCache.keys().next().value;
+            tileCache.delete(firstKey);
+          }
+          tileCache.set(key, { buf, contentType });
+
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          return res.send(buf);
+        }
+        lastStatus = upstream.status;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return res.status(lastStatus).send('Tile upstream error');
+  } catch (err) {
+    return res.status(502).send(`Tile fetch failed: ${err.message}`);
+  }
+});
+
 // Serve built React frontend if dist exists
 const distDir = path.resolve(__dirname, '..', 'dist');
 if (fs.existsSync(distDir)) {

@@ -152,7 +152,7 @@ export const FALLBACK_TOLLS = [
     lat: 40.7541,
     lng: 29.5152,
     radiusKm: 4.5,
-    prices: { 1: 1170, 2: 1870, 4: 2950, 6: 820 }
+    prices: { 1: 1170, 2: 1870, 3: 2225, 4: 2950, 5: 3720, 6: 820 }
   },
   {
     id: 'o5_gebze_bursa',
@@ -160,7 +160,7 @@ export const FALLBACK_TOLLS = [
     lat: 40.4215,
     lng: 29.2618,
     radiusKm: 18,
-    prices: { 1: 370, 2: 595, 4: 940, 6: 260 }
+    prices: { 1: 370, 2: 595, 3: 705, 4: 940, 5: 1185, 6: 260 }
   },
   {
     id: 'o5_bursa_izmir',
@@ -168,7 +168,7 @@ export const FALLBACK_TOLLS = [
     lat: 39.2542,
     lng: 27.6815,
     radiusKm: 45,
-    prices: { 1: 925, 2: 1480, 4: 2350, 6: 650 }
+    prices: { 1: 925, 2: 1480, 3: 1760, 4: 2350, 5: 2960, 6: 650 }
   },
   {
     id: 'bosphorus_15_temmuz',
@@ -176,7 +176,7 @@ export const FALLBACK_TOLLS = [
     lat: 41.0451,
     lng: 29.0341,
     radiusKm: 4.8,
-    prices: { 1: 59, 2: 75, 4: 333, 6: 25 }
+    prices: { 1: 59, 2: 75, 3: 168, 4: 333, 5: 440, 6: 25 }
   },
   {
     id: 'avrasya_tuneli',
@@ -184,7 +184,7 @@ export const FALLBACK_TOLLS = [
     lat: 41.0012,
     lng: 28.9975,
     radiusKm: 2.8,
-    prices: { 1: 330, 2: 495, 4: 495, 6: 257 }
+    prices: { 1: 330, 2: 495, 3: 495, 4: 495, 5: 495, 6: 257 }
   },
   {
     id: 'yss_kuzey_marmara',
@@ -192,7 +192,7 @@ export const FALLBACK_TOLLS = [
     lat: 41.2028,
     lng: 29.1119,
     radiusKm: 8.5,
-    prices: { 1: 600, 2: 920, 4: 1490, 6: 420 }
+    prices: { 1: 600, 2: 920, 3: 1150, 4: 1490, 5: 1880, 6: 420 }
   },
   {
     id: 'canakkale_1915',
@@ -200,7 +200,7 @@ export const FALLBACK_TOLLS = [
     lat: 40.3401,
     lng: 26.6372,
     radiusKm: 12,
-    prices: { 1: 1480, 2: 1960, 4: 3520, 6: 370 }
+    prices: { 1: 1480, 2: 1960, 3: 3225, 4: 3520, 5: 5560, 6: 370 }
   },
   {
     id: 'o4_anadolu',
@@ -208,7 +208,7 @@ export const FALLBACK_TOLLS = [
     lat: 40.7351,
     lng: 31.6085,
     radiusKm: 55,
-    prices: { 1: 338, 2: 435, 4: 845, 6: 170 }
+    prices: { 1: 338, 2: 435, 3: 640, 4: 845, 5: 1060, 6: 170 }
   },
   {
     id: 'o21_ankara_nigde',
@@ -216,7 +216,7 @@ export const FALLBACK_TOLLS = [
     lat: 38.7512,
     lng: 33.6214,
     radiusKm: 55,
-    prices: { 1: 925, 2: 1180, 4: 2290, 6: 465 }
+    prices: { 1: 925, 2: 1180, 3: 1740, 4: 2290, 5: 2890, 6: 465 }
   }
 ];
 

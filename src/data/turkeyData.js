@@ -29,7 +29,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 40.7541,
     lng: 29.5152,
     radiusKm: 4.5,
-    prices: { 1: 1170, 2: 1870, 4: 2950, 6: 820 }
+    prices: { 1: 1170, 2: 1870, 3: 2225, 4: 2950, 5: 3720, 6: 820 }
   },
   {
     id: 'o5_gebze_bursa',
@@ -37,7 +37,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 40.4215,
     lng: 29.2618,
     radiusKm: 18,
-    prices: { 1: 370, 2: 595, 4: 940, 6: 260 }
+    prices: { 1: 370, 2: 595, 3: 705, 4: 940, 5: 1185, 6: 260 }
   },
   {
     id: 'o5_bursa_izmir',
@@ -45,7 +45,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 39.2542,
     lng: 27.6815,
     radiusKm: 45,
-    prices: { 1: 925, 2: 1480, 4: 2350, 6: 650 }
+    prices: { 1: 925, 2: 1480, 3: 1760, 4: 2350, 5: 2960, 6: 650 }
   },
   {
     id: 'bosphorus_15_temmuz',
@@ -53,7 +53,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 41.0451,
     lng: 29.0341,
     radiusKm: 4.8,
-    prices: { 1: 59, 2: 75, 4: 333, 6: 25 }
+    prices: { 1: 59, 2: 75, 3: 168, 4: 333, 5: 440, 6: 25 }
   },
   {
     id: 'avrasya_tuneli',
@@ -61,7 +61,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 41.0012,
     lng: 28.9975,
     radiusKm: 2.8,
-    prices: { 1: 330, 2: 495, 4: 495, 6: 257 }
+    prices: { 1: 330, 2: 495, 3: 495, 4: 495, 5: 495, 6: 257 }
   },
   {
     id: 'yss_kuzey_marmara',
@@ -69,7 +69,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 41.2028,
     lng: 29.1119,
     radiusKm: 8.5,
-    prices: { 1: 600, 2: 920, 4: 1490, 6: 420 }
+    prices: { 1: 600, 2: 920, 3: 1150, 4: 1490, 5: 1880, 6: 420 }
   },
   {
     id: 'canakkale_1915',
@@ -77,7 +77,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 40.3401,
     lng: 26.6372,
     radiusKm: 12,
-    prices: { 1: 1480, 2: 1960, 4: 3520, 6: 370 }
+    prices: { 1: 1480, 2: 1960, 3: 3225, 4: 3520, 5: 5560, 6: 370 }
   },
   {
     id: 'o4_anadolu',
@@ -85,7 +85,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 40.7351,
     lng: 31.6085,
     radiusKm: 55,
-    prices: { 1: 338, 2: 435, 4: 845, 6: 170 }
+    prices: { 1: 338, 2: 435, 3: 640, 4: 845, 5: 1060, 6: 170 }
   },
   {
     id: 'o21_ankara_nigde',
@@ -93,7 +93,7 @@ export const DEFAULT_TOLL_GATES_GEO_DB = [
     lat: 38.7512,
     lng: 33.6214,
     radiusKm: 55,
-    prices: { 1: 925, 2: 1180, 4: 2290, 6: 465 }
+    prices: { 1: 925, 2: 1180, 3: 1740, 4: 2290, 5: 2890, 6: 465 }
   }
 ];
 
@@ -727,5 +727,573 @@ export const VEHICLE_DATABASE = {
         { id: 'mg4_ev', name: 'MG4 Electric Comfort/Luxury (64 kWh)', fuel: 'elektrik_dc', city: 14.6, highway: 17.2, combined: 15.9, batteryKwh: 64.0, axleClass: 1 }
       ]
     }
+  },
+
+  // ==========================================================================
+  // POPÜLER KAMYON & ÇEKİCİ (TIR) MODELLERİ — YÜK & AĞIR VASITA LASTİK DESTEKLİ
+  // ==========================================================================
+  'Ford Trucks (Kamyon/TIR)': {
+    'F-MAX 500 Çekici (TIR)': {
+      '2019–2026 (4×2 + 3 Dingil Dorse)': [
+        {
+          id: 'ford_fmax_500',
+          name: 'F-MAX 12.7L Ecotorq 500 HP (Otomatik · 12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 27.5,
+          highway: 22.5,
+          combined: 24.5,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.42,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16500,
+          tireLifeKm: 135000,
+          marketPrice: 6850000,
+          maintenanceCost: 48000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 5
+        },
+        {
+          id: 'ford_1848t',
+          name: '1848T / 1842T Çekici 480 HP (12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 28.2,
+          highway: 23.0,
+          combined: 25.0,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.44,
+          tireSize: '315/80 R22.5 (Ağır Yük Kamyon)',
+          tireCount: 12,
+          tireUnitPrice: 17200,
+          tireLifeKm: 130000,
+          marketPrice: 5400000,
+          maintenanceCost: 45000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 5
+        }
+      ]
+    },
+    '2533 / 3233S Kırkayak Kamyon': {
+      '2016–2026 (6×2 / 8×2 Kamyon)': [
+        {
+          id: 'ford_3233s_kirkayak',
+          name: '3233S Kırkayak 330 HP (10 Lastik · 4. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.2,
+          highway: 21.4,
+          combined: 23.4,
+          maxPayloadTons: 20,
+          defaultPayloadTons: 14,
+          extraLPerTon: 0.48,
+          tireSize: '315/80 R22.5 (Ağır Yük Kamyon)',
+          tireCount: 10,
+          tireUnitPrice: 17200,
+          tireLifeKm: 125000,
+          marketPrice: 4950000,
+          maintenanceCost: 39000,
+          maintenanceIntervalKm: 35000,
+          axleClass: 4
+        },
+        {
+          id: 'ford_2533_6x2',
+          name: '2533 6×2 On Teker Kamyon (10 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 24.8,
+          highway: 20.2,
+          combined: 22.0,
+          maxPayloadTons: 16,
+          defaultPayloadTons: 10,
+          extraLPerTon: 0.50,
+          tireSize: '315/80 R22.5 (Ağır Yük Kamyon)',
+          tireCount: 10,
+          tireUnitPrice: 17200,
+          tireLifeKm: 125000,
+          marketPrice: 4250000,
+          maintenanceCost: 36000,
+          maintenanceIntervalKm: 35000,
+          axleClass: 3
+        }
+      ]
+    }
+  },
+
+  'Mercedes-Benz Kamyon': {
+    'Actros 1848 / 1851 LS (TIR)': {
+      '2018–2026 (MP5 / MP4 Çekici)': [
+        {
+          id: 'mb_actros_1848',
+          name: 'Actros 1848 LS 480 HP (PowerShift · 12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.8,
+          highway: 21.8,
+          combined: 23.8,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.40,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16800,
+          tireLifeKm: 140000,
+          marketPrice: 7600000,
+          maintenanceCost: 52000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        },
+        {
+          id: 'mb_actros_1851',
+          name: 'Actros 1851 LS 510 HP (GigaSpace · 12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 27.2,
+          highway: 22.1,
+          combined: 24.1,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 20,
+          extraLPerTon: 0.39,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16800,
+          tireLifeKm: 140000,
+          marketPrice: 8100000,
+          maintenanceCost: 54000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        }
+      ]
+    },
+    'Axor 1840 / 3240 & Atego': {
+      '2012–2026 (Dağıtım & Şantiye)': [
+        {
+          id: 'mb_axor_3240',
+          name: 'Axor 3240 Kırkayak 400 HP (10 Lastik · 4. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 28.8,
+          highway: 23.6,
+          combined: 25.8,
+          maxPayloadTons: 22,
+          defaultPayloadTons: 15,
+          extraLPerTon: 0.46,
+          tireSize: '315/80 R22.5 (Ağır Yük Kamyon)',
+          tireCount: 10,
+          tireUnitPrice: 17200,
+          tireLifeKm: 120000,
+          marketPrice: 4800000,
+          maintenanceCost: 42000,
+          maintenanceIntervalKm: 35000,
+          axleClass: 4
+        },
+        {
+          id: 'mb_atego_1518',
+          name: 'Atego 1518 / 1621 Dağıtım Kamyonu (6 Lastik · 2. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 19.5,
+          highway: 15.8,
+          combined: 17.4,
+          maxPayloadTons: 10,
+          defaultPayloadTons: 6,
+          extraLPerTon: 0.55,
+          tireSize: '285/70 R19.5 (Dağıtım Kamyonu)',
+          tireCount: 6,
+          tireUnitPrice: 11800,
+          tireLifeKm: 110000,
+          marketPrice: 3650000,
+          maintenanceCost: 28000,
+          maintenanceIntervalKm: 30000,
+          axleClass: 2
+        }
+      ]
+    }
+  },
+
+  'Scania (TIR / Çekici)': {
+    'R450 / S500 Super': {
+      '2018–2026 (Yeni Nesil Çekici)': [
+        {
+          id: 'scania_r450_super',
+          name: 'Scania R450 Super 450 HP (Opticruise · 12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 25.8,
+          highway: 21.0,
+          combined: 22.9,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.39,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16800,
+          tireLifeKm: 145000,
+          marketPrice: 8200000,
+          maintenanceCost: 55000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        },
+        {
+          id: 'scania_s500',
+          name: 'Scania S500 Highline 500 HP (12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.5,
+          highway: 21.6,
+          combined: 23.5,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 20,
+          extraLPerTon: 0.40,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16800,
+          tireLifeKm: 145000,
+          marketPrice: 8900000,
+          maintenanceCost: 58000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        }
+      ]
+    }
+  },
+
+  'Volvo Trucks (TIR)': {
+    'FH 500 / FH 460 I-Save': {
+      '2018–2026 (4×2 Çekici)': [
+        {
+          id: 'volvo_fh500_isave',
+          name: 'Volvo FH 500 I-Save (I-Shift · 12 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.0,
+          highway: 21.2,
+          combined: 23.1,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.39,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16800,
+          tireLifeKm: 145000,
+          marketPrice: 8450000,
+          maintenanceCost: 56000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        }
+      ]
+    }
+  },
+
+  'MAN / DAF / Iveco / Isuzu (Kamyon)': {
+    'TGX / XF / S-Way / NPR': {
+      '2017–2026 (Çekici & Kamyon)': [
+        {
+          id: 'man_tgx_18470',
+          name: 'MAN TGX 18.470 / 18.510 Çekici (12 Lastik · 5. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.4,
+          highway: 21.5,
+          combined: 23.4,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.40,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16500,
+          tireLifeKm: 140000,
+          marketPrice: 7450000,
+          maintenanceCost: 50000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        },
+        {
+          id: 'daf_xf_480',
+          name: 'DAF XF 480 / XG 530 Çekici (12 Lastik · 5. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.2,
+          highway: 21.4,
+          combined: 23.3,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.40,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16500,
+          tireLifeKm: 140000,
+          marketPrice: 7300000,
+          maintenanceCost: 49000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 5
+        },
+        {
+          id: 'iveco_sway_490',
+          name: 'Iveco S-Way 490 Çekici (12 Lastik · 5. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 26.8,
+          highway: 21.9,
+          combined: 23.8,
+          maxPayloadTons: 26,
+          defaultPayloadTons: 18,
+          extraLPerTon: 0.41,
+          tireSize: '315/70 R22.5 (TIR / Çekici)',
+          tireCount: 12,
+          tireUnitPrice: 16500,
+          tireLifeKm: 135000,
+          marketPrice: 6900000,
+          maintenanceCost: 47000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 5
+        },
+        {
+          id: 'isuzu_npr10_long',
+          name: 'Isuzu NPR 8 / NPR 10 Long Kamyon (6 Lastik · 2. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'truck',
+          city: 15.8,
+          highway: 12.6,
+          combined: 14.0,
+          maxPayloadTons: 6.5,
+          defaultPayloadTons: 4,
+          extraLPerTon: 0.62,
+          tireSize: '215/75 R17.5 (Kamyonet / Midibüs)',
+          tireCount: 6,
+          tireUnitPrice: 7400,
+          tireLifeKm: 95000,
+          marketPrice: 2450000,
+          maintenanceCost: 19500,
+          maintenanceIntervalKm: 20000,
+          axleClass: 2
+        }
+      ]
+    }
+  },
+
+  // ==========================================================================
+  // POPÜLER OTOBÜS & MİDİBÜS MODELLERİ — YOLCU/BAGAJ YÜKÜ & LASTİK DESTEKLİ
+  // ==========================================================================
+  'Mercedes-Benz Otobüs': {
+    'Travego 16 SHD / Tourismo 16': {
+      '2018–2026 (Şehirler Arası Turizm Otobüsü)': [
+        {
+          id: 'mb_travego_16_shd',
+          name: 'Travego 16 SHD 428 HP (46+1 · 6 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 27.5,
+          highway: 22.6,
+          combined: 24.4,
+          maxPayloadTons: 5.0,
+          defaultPayloadTons: 3.5,
+          extraLPerTon: 0.72,
+          seatCapacity: 46,
+          tireSize: '295/80 R22.5 (Şehirler Arası Otobüs)',
+          tireCount: 6,
+          tireUnitPrice: 15800,
+          tireLifeKm: 130000,
+          marketPrice: 14800000,
+          maintenanceCost: 62000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 3
+        },
+        {
+          id: 'mb_tourismo_16_rhd',
+          name: 'Tourismo 16 RHD 428 HP (50+1 · 6 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 27.0,
+          highway: 22.2,
+          combined: 24.0,
+          maxPayloadTons: 5.4,
+          defaultPayloadTons: 3.8,
+          extraLPerTon: 0.72,
+          seatCapacity: 50,
+          tireSize: '295/80 R22.5 (Şehirler Arası Otobüs)',
+          tireCount: 6,
+          tireUnitPrice: 15800,
+          tireLifeKm: 130000,
+          marketPrice: 13900000,
+          maintenanceCost: 58000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 3
+        }
+      ]
+    }
+  },
+
+  'Setra / MAN Otobüs': {
+    'S 516 HDH / Lion\'s Coach': {
+      '2018–2026 (Uzun Yol Otobüs)': [
+        {
+          id: 'setra_s516_hdh',
+          name: 'Setra S 516 HDH 476 HP (50+1 · 8 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 28.4,
+          highway: 23.2,
+          combined: 25.1,
+          maxPayloadTons: 5.5,
+          defaultPayloadTons: 4.0,
+          extraLPerTon: 0.70,
+          seatCapacity: 50,
+          tireSize: '295/80 R22.5 (Şehirler Arası Otobüs)',
+          tireCount: 8,
+          tireUnitPrice: 15800,
+          tireLifeKm: 135000,
+          marketPrice: 16200000,
+          maintenanceCost: 68000,
+          maintenanceIntervalKm: 45000,
+          axleClass: 3
+        },
+        {
+          id: 'man_lions_coach',
+          name: 'MAN Lion\'s Coach 470 HP (50+1 · 6 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 26.8,
+          highway: 22.0,
+          combined: 23.8,
+          maxPayloadTons: 5.4,
+          defaultPayloadTons: 3.8,
+          extraLPerTon: 0.72,
+          seatCapacity: 50,
+          tireSize: '295/80 R22.5 (Şehirler Arası Otobüs)',
+          tireCount: 6,
+          tireUnitPrice: 15800,
+          tireLifeKm: 130000,
+          marketPrice: 13500000,
+          maintenanceCost: 56000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 3
+        }
+      ]
+    }
+  },
+
+  'Temsa / Otokar / Isuzu (Otobüs & Midibüs)': {
+    'Maraton / Safir / Sultan / Novo': {
+      '2016–2026 (Otobüs & Servis Midibüs)': [
+        {
+          id: 'temsa_maraton_13',
+          name: 'Temsa Maraton 13 / Safir Plus (46+1 · 6 Lastik · 3. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 26.5,
+          highway: 21.8,
+          combined: 23.5,
+          maxPayloadTons: 5.0,
+          defaultPayloadTons: 3.5,
+          extraLPerTon: 0.72,
+          seatCapacity: 46,
+          tireSize: '295/80 R22.5 (Şehirler Arası Otobüs)',
+          tireCount: 6,
+          tireUnitPrice: 15800,
+          tireLifeKm: 125000,
+          marketPrice: 11800000,
+          maintenanceCost: 52000,
+          maintenanceIntervalKm: 40000,
+          axleClass: 3
+        },
+        {
+          id: 'temsa_prestij_sx',
+          name: 'Temsa Prestij SX (29+1 Midibüs · 6 Lastik · 2. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 17.5,
+          highway: 14.2,
+          combined: 15.6,
+          maxPayloadTons: 3.0,
+          defaultPayloadTons: 2.0,
+          extraLPerTon: 0.85,
+          seatCapacity: 29,
+          tireSize: '215/75 R17.5 (Kamyonet / Midibüs)',
+          tireCount: 6,
+          tireUnitPrice: 7400,
+          tireLifeKm: 100000,
+          marketPrice: 4450000,
+          maintenanceCost: 26000,
+          maintenanceIntervalKm: 25000,
+          axleClass: 2
+        },
+        {
+          id: 'otokar_sultan_mega',
+          name: 'Otokar Sultan Mega / Doruk T (35+1 · 6 Lastik · 2. Sınıf)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 18.8,
+          highway: 15.0,
+          combined: 16.5,
+          maxPayloadTons: 3.6,
+          defaultPayloadTons: 2.5,
+          extraLPerTon: 0.82,
+          seatCapacity: 35,
+          tireSize: '235/75 R17.5 (Midibüs / Sultan)',
+          tireCount: 6,
+          tireUnitPrice: 8200,
+          tireLifeKm: 105000,
+          marketPrice: 4950000,
+          maintenanceCost: 29000,
+          maintenanceIntervalKm: 25000,
+          axleClass: 2
+        },
+        {
+          id: 'isuzu_novo_lux',
+          name: 'Anadolu Isuzu Novo Lux / Turquoise (29+1 · 6 Lastik)',
+          fuel: 'motorin',
+          vehicleType: 'bus',
+          city: 17.2,
+          highway: 13.8,
+          combined: 15.2,
+          maxPayloadTons: 3.0,
+          defaultPayloadTons: 2.0,
+          extraLPerTon: 0.85,
+          seatCapacity: 29,
+          tireSize: '215/75 R17.5 (Kamyonet / Midibüs)',
+          tireCount: 6,
+          tireUnitPrice: 7400,
+          tireLifeKm: 100000,
+          marketPrice: 4350000,
+          maintenanceCost: 25000,
+          maintenanceIntervalKm: 25000,
+          axleClass: 2
+        }
+      ]
+    }
   }
 };
+
+export const VEHICLE_BRAND_CATEGORIES = {
+  truck: [
+    'Ford Trucks (Kamyon/TIR)',
+    'Mercedes-Benz Kamyon',
+    'Scania (TIR / Çekici)',
+    'Volvo Trucks (TIR)',
+    'MAN / DAF / Iveco / Isuzu (Kamyon)'
+  ],
+  bus: [
+    'Mercedes-Benz Otobüs',
+    'Setra / MAN Otobüs',
+    'Temsa / Otokar / Isuzu (Otobüs & Midibüs)'
+  ]
+};
+
+export const TIRE_CATALOG = [
+  { size: '185/65 R15', label: '185/65 R15 (Ekonomik Binek)', unitPrice: 3250, count: 4, lifeKm: 45000, category: 'car' },
+  { size: '205/55 R16', label: '205/55 R16 (C-Sedan / HB)', unitPrice: 4150, count: 4, lifeKm: 45000, category: 'car' },
+  { size: '215/55 R17', label: '215/55 R17 (Crossover)', unitPrice: 5650, count: 4, lifeKm: 45000, category: 'car' },
+  { size: '225/45 R17', label: '225/45 R17 (Sport / D-Seg)', unitPrice: 4850, count: 4, lifeKm: 42000, category: 'car' },
+  { size: '235/50 R19 (SUV/EV)', label: '235/50 R19 (SUV / Togg / EV)', unitPrice: 8950, count: 4, lifeKm: 45000, category: 'car' },
+  { size: '215/75 R17.5 (Kamyonet / Midibüs)', label: '215/75 R17.5 (Isuzu NPR / Prestij / Novo — 6 Lastik)', unitPrice: 7400, count: 6, lifeKm: 100000, category: 'heavy' },
+  { size: '235/75 R17.5 (Midibüs / Sultan)', label: '235/75 R17.5 (Otokar Sultan / Doruk — 6 Lastik)', unitPrice: 8200, count: 6, lifeKm: 105000, category: 'heavy' },
+  { size: '285/70 R19.5 (Dağıtım Kamyonu)', label: '285/70 R19.5 (Mercedes Atego — 6 Lastik)', unitPrice: 11800, count: 6, lifeKm: 110000, category: 'heavy' },
+  { size: '295/80 R22.5 (Şehirler Arası Otobüs)', label: '295/80 R22.5 (Travego / Tourismo / Setra / MAN — 6 Lastik)', unitPrice: 15800, count: 6, lifeKm: 130000, category: 'bus' },
+  { size: '315/70 R22.5 (TIR / Çekici)', label: '315/70 R22.5 (F-MAX / Actros / Scania / Volvo — 12 Lastik)', unitPrice: 16500, count: 12, lifeKm: 140000, category: 'truck' },
+  { size: '315/80 R22.5 (Ağır Yük Kamyon)', label: '315/80 R22.5 (Kırkayak / Axor / Şantiye — 10 Lastik)', unitPrice: 17200, count: 10, lifeKm: 125000, category: 'truck' }
+];
+

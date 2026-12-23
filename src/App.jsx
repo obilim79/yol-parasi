@@ -46,7 +46,10 @@ import {
   Calculator,
   Radio,
   Zap,
-  Compass
+  Compass,
+  Truck,
+  Weight,
+  Film
 } from 'lucide-react';
 import {
   DEFAULT_FUEL_PRICES,
@@ -56,10 +59,14 @@ import {
   DEFAULT_CITY_TRANSIT,
   TURKEY_PROVINCES,
   CITY_DISTRICTS_DB,
-  VEHICLE_DATABASE
+  VEHICLE_DATABASE,
+  VEHICLE_BRAND_CATEGORIES,
+  TIRE_CATALOG
 } from './data/turkeyData';
 import LocationAutocomplete from './components/LocationAutocomplete';
 import LiveNavigationView from './components/LiveNavigationView';
+import RouteAnimationStudio from './components/RouteAnimationStudio';
+import { buildMultimodalItinerary } from './utils/navigationEngine';
 
 // ============================================================================
 // 1. YARDIMCI HESAPLAMA FONKSİYONLARI (CANLI TARİFELERLE ÇALIŞIR)
@@ -847,15 +854,19 @@ export default function App() {
     destCityTicket: ''
   });
 
-  // ARAÇ PİYASA DEĞERİ & 4 LASTİK
+  // ARAÇ KATEGORİSİ, YÜK MİKTARI, PİYASA DEĞERİ & LASTİK (BİNEK + KAMYON/TIR + OTOBÜS)
+  const [navInitialSubMode, setNavInitialSubMode] = useState('taximeter');
+  const [vehicleCategoryFilter, setVehicleCategoryFilter] = useState('all'); // 'all' | 'car' | 'truck' | 'bus'
+  const [cargoTons, setCargoTons] = useState(0);
   const [vehicleMarketPrice, setVehicleMarketPrice] = useState(1450000);
   const [annualDepreciationPct, setAnnualDepreciationPct] = useState(8);
   const [annualKmDriven, setAnnualKmDriven] = useState(18000);
   const [tireSize, setTireSize] = useState('205/55 R16');
+  const [tireCount, setTireCount] = useState(4);
   const [tireUnitPrice, setTireUnitPrice] = useState(4150);
   const [tireLifeKm, setTireLifeKm] = useState(45000);
   const [periodicMaintenanceCost, setPeriodicMaintenanceCost] = useState(11500);
-  const [maintenanceIntervalKm] = useState(15000);
+  const [maintenanceIntervalKm, setMaintenanceIntervalKm] = useState(15000);
   const [autoSyncOwnershipFromMarket, setAutoSyncOwnershipFromMarket] = useState(true);
 
   // EKONOMİK KATMAN
@@ -1298,7 +1309,37 @@ export default function App() {
     return hits.slice(0, 8);
   }, [vehicleSearch]);
 
-  // Araç Piyasa Değeri + 4 Lastik + Periyodik Bakım → Km Başı Maliyet
+  // Seçili Araç Değiştiğinde (Otomobil / Kamyon / TIR / Otobüs) Lastik, Yük, Bakım & Aks Sınıfını Senkronize Et
+  const activeVehicleType = activeEngine?.vehicleType || 'car';
+  const maxPayloadTons =
+    activeEngine?.maxPayloadTons ?? (activeVehicleType === 'truck' ? 26 : activeVehicleType === 'bus' ? 5 : 1);
+
+  useEffect(() => {
+    setAxleClassOverride(null);
+    if (activeEngine?.vehicleType === 'truck' || activeEngine?.vehicleType === 'bus') {
+      setTireSize(activeEngine.tireSize || '315/70 R22.5 (TIR / Çekici)');
+      setTireCount(activeEngine.tireCount || (activeEngine.vehicleType === 'truck' ? 12 : 6));
+      setTireUnitPrice(activeEngine.tireUnitPrice || 16500);
+      setTireLifeKm(activeEngine.tireLifeKm || 130000);
+      setVehicleMarketPrice(activeEngine.marketPrice || 6800000);
+      setPeriodicMaintenanceCost(activeEngine.maintenanceCost || 48000);
+      setMaintenanceIntervalKm(activeEngine.maintenanceIntervalKm || 40000);
+      setAnnualKmDriven(activeEngine.vehicleType === 'truck' ? 95000 : 110000);
+      setCargoTons(activeEngine.defaultPayloadTons ?? (activeEngine.vehicleType === 'truck' ? 18 : 3.5));
+    } else {
+      setTireSize('205/55 R16');
+      setTireCount(4);
+      setTireUnitPrice(4150);
+      setTireLifeKm(45000);
+      setVehicleMarketPrice(1450000);
+      setPeriodicMaintenanceCost(11500);
+      setMaintenanceIntervalKm(15000);
+      setAnnualKmDriven(18000);
+      setCargoTons(0);
+    }
+  }, [activeEngine?.id]);
+
+  // Araç Piyasa Değeri + (4/6/10/12) Lastik + Yük Aşınması + Periyodik Bakım → Km Başı Maliyet
   const vehicleTireBreakdown = useMemo(() => {
     const depPerKm = Number(
       (
@@ -1306,10 +1347,12 @@ export default function App() {
         Math.max(1000, Number(annualKmDriven) || 15000)
       ).toFixed(2)
     );
-    const tireSetTotal = Math.round((Number(tireUnitPrice) || 0) * 4);
-    const tirePerKm = Number(
-      (tireSetTotal / Math.max(5000, Number(tireLifeKm) || 45000)).toFixed(2)
-    );
+    const safeCount = Math.max(2, Number(tireCount) || 4);
+    const tireSetTotal = Math.round((Number(tireUnitPrice) || 0) * safeCount);
+    const loadRatio = maxPayloadTons > 0 ? Math.min(1.2, Math.max(0, Number(cargoTons) || 0) / maxPayloadTons) : 0;
+    const tireLoadWearMult = 1 + loadRatio * 0.18;
+    const effectiveTireLifeKm = Math.max(5000, (Number(tireLifeKm) || 45000) / tireLoadWearMult);
+    const tirePerKm = Number((tireSetTotal / effectiveTireLifeKm).toFixed(2));
     const maintPerKm = Number(
       (
         (Number(periodicMaintenanceCost) || 0) /
@@ -1317,13 +1360,23 @@ export default function App() {
       ).toFixed(2)
     );
     const totalPerKm = Number((depPerKm + tirePerKm + maintPerKm).toFixed(2));
-    return { depPerKm, tireSetTotal, tirePerKm, maintPerKm, totalPerKm };
+    return {
+      depPerKm,
+      tireCount: safeCount,
+      tireSetTotal,
+      tirePerKm,
+      maintPerKm,
+      totalPerKm
+    };
   }, [
     vehicleMarketPrice,
     annualDepreciationPct,
     annualKmDriven,
+    tireCount,
     tireUnitPrice,
     tireLifeKm,
+    cargoTons,
+    maxPayloadTons,
     periodicMaintenanceCost,
     maintenanceIntervalKm
   ]);
@@ -1335,7 +1388,7 @@ export default function App() {
   }, [autoSyncOwnershipFromMarket, vehicleTireBreakdown.totalPerKm]);
 
   // ==========================================================================
-  // ANA MULTİMODAL MALİYET & KARŞILAŞTIRMA MOTORU (CANLI VERİLERLE)
+  // ANA MULTİMODAL MALİYET & KARŞILAŞTIRMA MOTORU (CANLI VERİLERLE + YÜK HESABI)
   // ==========================================================================
   const calculationResult = useMemo(() => {
     const isIntraCity = fromCity === toCity;
@@ -1361,8 +1414,15 @@ export default function App() {
         ? Number(customHighwayCons)
         : activeEngine.highway;
 
-    const effCityCons = Number((baseCity * trafficMult).toFixed(2));
-    const effHwyCons = Number((baseHighway * styleMult).toFixed(2));
+    // Yük Miktarından Kaynaklanan Ek Yakıt Tüketimi (L veya kWh / 100 km)
+    const safeCargoTons = Math.max(0, Number(cargoTons) || 0);
+    const extraPerTon =
+      activeEngine.extraLPerTon ?? (activeEngine.fuel === 'elektrik_dc' ? 2.4 : 3.5);
+    const cargoExtraCity = Number((safeCargoTons * extraPerTon * 1.12).toFixed(2));
+    const cargoExtraHighway = Number((safeCargoTons * extraPerTon).toFixed(2));
+
+    const effCityCons = Number((baseCity * trafficMult + cargoExtraCity).toFixed(2));
+    const effHwyCons = Number((baseHighway * styleMult + cargoExtraHighway).toFixed(2));
 
     const fuelType = activeEngine.fuel;
     const isElectric = fuelType === 'elektrik_ac' || fuelType === 'elektrik_dc';
@@ -1374,11 +1434,17 @@ export default function App() {
         76.0
     );
 
+    const emptySingleFuelUnits = Number(
+      ((urbanSingleKm * (baseCity * trafficMult) + highwaySingleKm * (baseHighway * styleMult)) / 100).toFixed(2)
+    );
     const singleFuelUnits = Number(
       ((urbanSingleKm * effCityCons + highwaySingleKm * effHwyCons) / 100).toFixed(2)
     );
     const totalFuelUnits = Number((singleFuelUnits * tripMult).toFixed(2));
     const fuelCost = Math.round(totalFuelUnits * unitPrice);
+    const cargoExtraFuelUnits = Number((Math.max(0, singleFuelUnits - emptySingleFuelUnits) * tripMult).toFixed(2));
+    const cargoFuelExtraCost = Math.round(cargoExtraFuelUnits * unitPrice);
+    const routeTireCost = Math.round(totalRawKm * tripMult * vehicleTireBreakdown.tirePerKm);
 
     // Gişe / Köprü / Tünel Tespiti (Canlı KGM Tarifeleri + Manuel Override)
     const applyTollOverride = (t) => ({
@@ -1956,6 +2022,12 @@ export default function App() {
       corridor,
       originTicket,
       destTicket,
+      totalFuelUnits,
+      fuelCost,
+      cargoExtraFuelUnits,
+      cargoFuelExtraCost,
+      routeTireCost,
+      cargoTons: safeCargoTons,
       options: badgedOptions
     };
   }, [
@@ -1994,7 +2066,9 @@ export default function App() {
     hourlyValue,
     commuteDaysPerWeek,
     commuteWeeksPerYear,
-    sortByGeneralized
+    sortByGeneralized,
+    cargoTons,
+    vehicleTireBreakdown.tirePerKm
   ]);
 
   const activeOption = useMemo(() => {
@@ -2004,6 +2078,56 @@ export default function App() {
       null
     );
   }, [calculationResult.options, selectedOptionId]);
+
+  // Adım 7 Hızlı Rota Animasyonu Önizlemesi için multimodal güzergâh
+  const previewItinerary = useMemo(() => {
+    return buildMultimodalItinerary({
+      modeId: activeOption?.id || 'car_highway',
+      option: activeOption,
+      fromCity,
+      toCity,
+      fromLabel: `${fromCity} / ${fromDistrict} / ${fromNeighborhood}`,
+      toLabel: `${toCity} / ${toDistrict} / ${toNeighborhood}`,
+      fromCoord,
+      toCoord,
+      osrmDirections: osrmData,
+      liveTollGates,
+      highwayTollsSingle: calculationResult.highwayTollsSingle,
+      nearestOriginHub: calculationResult.nearestOriginHub,
+      nearestDestHub: calculationResult.nearestDestHub,
+      originTicket: calculationResult.originTicket,
+      destTicket: calculationResult.destTicket,
+      corridor: calculationResult.corridor,
+      calculationResult,
+      trafficLevel,
+      ownershipCostPerKm,
+      isRoundTrip,
+      adultCount,
+      childCount,
+      discountedCount,
+      extraLuggageCount
+    });
+  }, [
+    activeOption,
+    fromCity,
+    toCity,
+    fromDistrict,
+    toDistrict,
+    fromNeighborhood,
+    toNeighborhood,
+    fromCoord,
+    toCoord,
+    osrmData,
+    liveTollGates,
+    calculationResult,
+    trafficLevel,
+    ownershipCostPerKm,
+    isRoundTrip,
+    adultCount,
+    childCount,
+    discountedCount,
+    extraLuggageCount
+  ]);
 
   const compareOption = useMemo(() => {
     return (
@@ -2031,12 +2155,21 @@ export default function App() {
       `MESAFE : ~${Math.round(calculationResult.totalRawKm * (isRoundTrip ? 2 : 1))} km (${isRoundTrip ? 'Gidiş-Dönüş' : 'Tek Yön'})`,
       `YOLCU  : ${calculationResult.totalPax} Kişi (Yetişkin:${adultCount}, Çocuk:${childCount}, İnd:${discountedCount})`,
       `ARAÇ   : ${brand} ${model} (${activeEngine.name})`,
+      ...(cargoTons > 0 || activeVehicleType !== 'car'
+        ? [
+            `YÜK    : ${cargoTons} ton (+${(calculationResult.cargoFuelExtraCost || 0).toLocaleString('tr-TR')} ₺ ek yakıt)`,
+            `LASTİK : ${vehicleTireBreakdown.tireCount} adet (${tireSize}) · ~${(calculationResult.routeTireCost || 0).toLocaleString('tr-TR')} ₺ aşınma`
+          ]
+        : []),
       `SEÇİM  : ${activeOption.title}`,
       '----------------------------------------',
       ...activeOption.items.map((it) => `• ${it.label}: ${it.amount.toLocaleString('tr-TR')} ₺`),
       '----------------------------------------',
       `NAKİT TOPLAM : ${activeOption.totalCost.toLocaleString('tr-TR')} ₺`,
       `KİŞİ BAŞI    : ${activeOption.perPersonCost.toLocaleString('tr-TR')} ₺`,
+      ...(cargoTons > 0
+        ? [`TON BAŞI     : ${Math.round(activeOption.totalCost / cargoTons).toLocaleString('tr-TR')} ₺/ton`]
+        : []),
       ...(activeOption.ownershipCost > 0
         ? [`AMORTİSMAN   : +${activeOption.ownershipCost.toLocaleString('tr-TR')} ₺ (${activeOption.drivenTotalKm} km × ${ownershipCostPerKm} ₺)`]
         : []),
@@ -2065,6 +2198,8 @@ export default function App() {
     toNeighborhood,
     calculationResult.totalRawKm,
     calculationResult.totalPax,
+    calculationResult.cargoFuelExtraCost,
+    calculationResult.routeTireCost,
     isRoundTrip,
     adultCount,
     childCount,
@@ -2072,6 +2207,10 @@ export default function App() {
     brand,
     model,
     activeEngine.name,
+    activeVehicleType,
+    cargoTons,
+    vehicleTireBreakdown.tireCount,
+    tireSize,
     ownershipCostPerKm,
     hourlyValue,
     isRegularCommute,
@@ -2244,7 +2383,10 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => setActiveNavTab('navigation')}
+              onClick={() => {
+                setNavInitialSubMode('taximeter');
+                setActiveNavTab('navigation');
+              }}
               className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 ${
                 activeNavTab === 'navigation'
                   ? 'bg-sky-600 text-white shadow-sm'
@@ -2325,6 +2467,8 @@ export default function App() {
           darkMode={darkMode}
           fromCity={fromCity}
           toCity={toCity}
+          fromDistrict={fromDistrict}
+          toDistrict={toDistrict}
           fromLabel={`${fromCity} / ${fromDistrict} / ${fromNeighborhood}`}
           toLabel={`${toCity} / ${toDistrict} / ${toNeighborhood}`}
           fromCoord={fromCoord}
@@ -2341,6 +2485,8 @@ export default function App() {
           childCount={childCount}
           discountedCount={discountedCount}
           extraLuggageCount={extraLuggageCount}
+          vehicleType={activeVehicleType}
+          initialSubMode={navInitialSubMode}
           onBackToWizard={() => setActiveNavTab('wizard')}
         />
       )}
@@ -3065,44 +3211,55 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
                 <div className={`p-3.5 rounded-xl border space-y-1.5 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <label className="text-[11px] font-bold opacity-75 block">Lastik Ebadı</label>
+                  <label className="text-[11px] font-bold opacity-75 block">Lastik Ebadı (Binek / Kamyon / Otobüs)</label>
                   <select
                     value={tireSize}
                     onChange={(e) => {
                       const sz = e.target.value;
                       setTireSize(sz);
-                      const presets = {
-                        '185/65 R15': 3250,
-                        '205/55 R16': 4150,
-                        '215/55 R17': 5650,
-                        '225/45 R17': 4850,
-                        '235/50 R19 (SUV/EV)': 8950
-                      };
-                      if (presets[sz]) setTireUnitPrice(presets[sz]);
+                      const found = TIRE_CATALOG.find((t) => t.size === sz);
+                      if (found) {
+                        setTireUnitPrice(found.unitPrice);
+                        setTireCount(found.count);
+                        setTireLifeKm(found.lifeKm);
+                      }
                     }}
                     className={`w-full px-2.5 py-2 rounded-lg text-xs font-bold border ${darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'}`}
                   >
-                    <option value="185/65 R15">185/65 R15 (Ekonomik)</option>
-                    <option value="205/55 R16">205/55 R16 (C-Sedan/HB)</option>
-                    <option value="215/55 R17">215/55 R17 (Crossover)</option>
-                    <option value="225/45 R17">225/45 R17 (Sport/D-Seg)</option>
-                    <option value="235/50 R19 (SUV/EV)">235/50 R19 (SUV / Togg / EV)</option>
+                    {TIRE_CATALOG.map((t) => (
+                      <option key={t.size} value={t.size}>
+                        {t.label}
+                      </option>
+                    ))}
                   </select>
+                </div>
+
+                <div className={`p-3.5 rounded-xl border space-y-1.5 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                  <label className="text-[11px] font-bold opacity-75 block">Lastik Adedi (4 / 6 / 10 / 12)</label>
+                  <input
+                    type="number"
+                    min="2"
+                    max="18"
+                    value={tireCount}
+                    onChange={(e) => setTireCount(Math.max(2, Number(e.target.value)))}
+                    className={`w-full px-2.5 py-2 rounded-lg text-sm font-black border ${darkMode ? 'bg-slate-900 border-slate-700 text-amber-300' : 'bg-white border-slate-300'}`}
+                  />
+                  <div className="text-[10px] opacity-65">Binek: 4 · Otobüs: 6 · Kırkayak: 10 · TIR: 12</div>
                 </div>
 
                 <div className={`p-3.5 rounded-xl border space-y-1.5 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
                   <label className="text-[11px] font-bold opacity-75 block">1 Adet Lastik Fiyatı (₺)</label>
                   <input
                     type="number"
-                    step="50"
+                    step="100"
                     value={tireUnitPrice}
                     onChange={(e) => setTireUnitPrice(Math.max(0, Number(e.target.value)))}
                     className={`w-full px-2.5 py-2 rounded-lg text-sm font-black border ${darkMode ? 'bg-slate-900 border-slate-700 text-sky-300' : 'bg-white border-slate-300'}`}
                   />
                   <div className="text-[10px] opacity-65">
-                    4 Lastik Takım: <b>{vehicleTireBreakdown.tireSetTotal.toLocaleString('tr-TR')} ₺</b> ({vehicleTireBreakdown.tirePerKm.toFixed(2)} ₺/km)
+                    {vehicleTireBreakdown.tireCount} Lastik Takım: <b>{vehicleTireBreakdown.tireSetTotal.toLocaleString('tr-TR')} ₺</b> ({vehicleTireBreakdown.tirePerKm.toFixed(2)} ₺/km)
                   </div>
                 </div>
 
@@ -3115,11 +3272,11 @@ export default function App() {
                     onChange={(e) => setTireLifeKm(Math.max(10000, Number(e.target.value)))}
                     className={`w-full px-2.5 py-2 rounded-lg text-sm font-black border ${darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'}`}
                   />
-                  <div className="text-[10px] opacity-65">Standart 4 mevsim/yaz ömrü: 45.000 km</div>
+                  <div className="text-[10px] opacity-65">Binek ~45 bin · TIR/Otobüs ~130 bin km</div>
                 </div>
 
                 <div className={`p-3.5 rounded-xl border space-y-1.5 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                  <label className="text-[11px] font-bold opacity-75 block">Periyodik Bakım (15.000 km)</label>
+                  <label className="text-[11px] font-bold opacity-75 block">Periyodik Bakım ({maintenanceIntervalKm.toLocaleString('tr-TR')} km)</label>
                   <input
                     type="number"
                     step="500"
@@ -3699,12 +3856,70 @@ export default function App() {
               </div>
 
               <section className={`p-5 rounded-2xl border space-y-4 ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
+                {/* ARAÇ SINIFI SEÇİCİ: OTOMOBİL / KAMYON & TIR / OTOBÜS */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    { id: 'all', label: 'Tümü', icon: Car },
+                    { id: 'car', label: 'Otomobil & SUV', icon: Car },
+                    { id: 'truck', label: 'Kamyon & TIR', icon: Truck },
+                    { id: 'bus', label: 'Otobüs & Midibüs', icon: Bus }
+                  ].map((cat) => {
+                    const IconC = cat.icon;
+                    const isAct = vehicleCategoryFilter === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        onClick={() => {
+                          setVehicleCategoryFilter(cat.id);
+                          const allBrands = Object.keys(VEHICLE_DATABASE);
+                          const filteredBrands =
+                            cat.id === 'truck'
+                              ? VEHICLE_BRAND_CATEGORIES.truck
+                              : cat.id === 'bus'
+                              ? VEHICLE_BRAND_CATEGORIES.bus
+                              : cat.id === 'car'
+                              ? allBrands.filter(
+                                  (b) =>
+                                    !VEHICLE_BRAND_CATEGORIES.truck.includes(b) &&
+                                    !VEHICLE_BRAND_CATEGORIES.bus.includes(b)
+                                )
+                              : allBrands;
+                          if (cat.id === 'truck' || cat.id === 'bus') {
+                            setSelectedOptionId('car_highway');
+                          }
+                          if (!filteredBrands.includes(brand) && filteredBrands.length > 0) {
+                            const b = filteredBrands[0];
+                            setBrand(b);
+                            const m = Object.keys(VEHICLE_DATABASE[b])[0];
+                            setModel(m);
+                            const y = Object.keys(VEHICLE_DATABASE[b][m])[0];
+                            setYearGroup(y);
+                            setEngineId(VEHICLE_DATABASE[b][m][y][0].id);
+                            setCustomCityCons('');
+                            setCustomHighwayCons('');
+                          }
+                        }}
+                        className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                          isAct
+                            ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
+                            : darkMode
+                            ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <IconC className="w-4 h-4 shrink-0" />
+                        <span>{cat.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
                 <div className="relative">
                   <div className="flex items-center gap-2">
                     <Search className="w-4 h-4 text-emerald-500 shrink-0" />
                     <input
                       type="text"
-                      placeholder="Hızlı araç ara: örn. Egea 1.3, Clio 1.5, Corolla Hybrid, Togg T10X, Civic ECO..."
+                      placeholder="Hızlı araç ara: örn. F-MAX, Actros, Scania, Travego, Tourismo, Temsa, Egea, Togg..."
                       value={vehicleSearch}
                       onChange={(e) => setVehicleSearch(e.target.value)}
                       className={`w-full px-3 py-2 rounded-xl text-xs border ${darkMode ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
@@ -3752,9 +3967,21 @@ export default function App() {
                       }}
                       className={`w-full px-3 py-2.5 rounded-xl text-xs font-bold border ${darkMode ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
                     >
-                      {Object.keys(VEHICLE_DATABASE).map((b) => (
-                        <option key={b} value={b}>{b}</option>
-                      ))}
+                      {Object.keys(VEHICLE_DATABASE)
+                        .filter((b) => {
+                          if (vehicleCategoryFilter === 'truck') return VEHICLE_BRAND_CATEGORIES.truck.includes(b);
+                          if (vehicleCategoryFilter === 'bus') return VEHICLE_BRAND_CATEGORIES.bus.includes(b);
+                          if (vehicleCategoryFilter === 'car') {
+                            return (
+                              !VEHICLE_BRAND_CATEGORIES.truck.includes(b) &&
+                              !VEHICLE_BRAND_CATEGORIES.bus.includes(b)
+                            );
+                          }
+                          return true;
+                        })
+                        .map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
                     </select>
                   </div>
 
@@ -3816,11 +4043,120 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* YÜK MİKTARI (TON) & LASTİK / YAKIT MASRAFI HESAPLAMA PANELİ */}
+                <div
+                  className={`p-4 rounded-xl border space-y-3 ${
+                    activeVehicleType === 'truck' || activeVehicleType === 'bus'
+                      ? darkMode
+                        ? 'bg-orange-950/20 border-orange-500/40'
+                        : 'bg-orange-50 border-orange-200'
+                      : darkMode
+                      ? 'bg-slate-950 border-slate-800'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-extrabold text-orange-400 flex items-center gap-1.5">
+                      <Weight className="w-4 h-4" />
+                      {activeVehicleType === 'truck'
+                        ? `Kamyon / TIR Yük Miktarı & Yakıt + ${vehicleTireBreakdown.tireCount} Lastik Hesabı`
+                        : activeVehicleType === 'bus'
+                        ? `Otobüs Yolcu & Bagaj Yükü + ${vehicleTireBreakdown.tireCount} Lastik Hesabı`
+                        : 'Ek Yük / Bagaj Ağırlığı & Lastik Aşınma Etkisi'}
+                    </div>
+                    <div className="text-xs font-black text-emerald-400">
+                      {cargoTons.toFixed(1)} Ton{' '}
+                      {activeEngine?.seatCapacity
+                        ? `(~${Math.min(activeEngine.seatCapacity, Math.round(cargoTons / 0.095))} yolcu + bagaj)`
+                        : `/ Maks ${maxPayloadTons} Ton`}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-center gap-3">
+                    <input
+                      type="range"
+                      min="0"
+                      max={maxPayloadTons}
+                      step={maxPayloadTons <= 2 ? 0.1 : 0.5}
+                      value={cargoTons}
+                      onChange={(e) => setCargoTons(Number(e.target.value))}
+                      className="w-full flex-1 accent-orange-500 cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                      {[
+                        { label: 'Boş (0t)', val: 0 },
+                        { label: `Yarı (${Number((maxPayloadTons * 0.5).toFixed(1))}t)`, val: Number((maxPayloadTons * 0.5).toFixed(1)) },
+                        { label: `Tam (${maxPayloadTons}t)`, val: maxPayloadTons }
+                      ].map((p) => (
+                        <button
+                          key={p.label}
+                          onClick={() => setCargoTons(p.val)}
+                          className={`px-2.5 py-1 rounded-lg font-extrabold border transition ${
+                            Math.abs(cargoTons - p.val) < 0.05
+                              ? 'bg-orange-600 border-orange-500 text-white'
+                              : darkMode
+                              ? 'bg-slate-900 border-slate-700 text-slate-300'
+                              : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className={`p-2.5 rounded-lg border ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] opacity-70">Yüklü Tüketim (U.Yol)</div>
+                      <div className="font-black text-emerald-400 mt-0.5">
+                        {calculationResult.effHwyCons} {calculationResult.unitSymbol}/100km
+                      </div>
+                      <div className="text-[10px] opacity-65">Boş: {activeEngine.highway} {calculationResult.unitSymbol}</div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-lg border ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] opacity-70">Toplam Yakıt Masrafı</div>
+                      <div className="font-black text-amber-400 mt-0.5">
+                        {calculationResult.fuelCost.toLocaleString('tr-TR')} ₺
+                      </div>
+                      <div className="text-[10px] opacity-65">
+                        {calculationResult.totalFuelUnits} {calculationResult.unitSymbol} (Yük farkı: +{calculationResult.cargoFuelExtraCost.toLocaleString('tr-TR')} ₺)
+                      </div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-lg border ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] opacity-70">Lastik ({vehicleTireBreakdown.tireCount} Adet)</div>
+                      <div className="font-black text-sky-400 mt-0.5">
+                        {calculationResult.routeTireCost.toLocaleString('tr-TR')} ₺ / rota
+                      </div>
+                      <div className="text-[10px] opacity-65 truncate" title={tireSize}>
+                        {tireSize.split('(')[0].trim()} · {vehicleTireBreakdown.tirePerKm.toFixed(2)} ₺/km
+                      </div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-lg border ${darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'}`}>
+                      <div className="text-[10px] opacity-70">
+                        {cargoTons > 0 ? 'Ton Başına Maliyet' : 'Takım Lastik Değeri'}
+                      </div>
+                      <div className="font-black text-rose-400 mt-0.5">
+                        {cargoTons > 0
+                          ? `${Math.round(
+                              (calculationResult.fuelCost + calculationResult.routeTireCost) / cargoTons
+                            ).toLocaleString('tr-TR')} ₺/ton`
+                          : `${vehicleTireBreakdown.tireSetTotal.toLocaleString('tr-TR')} ₺`}
+                      </div>
+                      <div className="text-[10px] opacity-65">
+                        Takım: {vehicleTireBreakdown.tireSetTotal.toLocaleString('tr-TR')} ₺
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className={`p-3.5 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
                   <div>
-                    <div className="text-[10px] opacity-70">Fabrika / Gerçek Tüketim</div>
+                    <div className="text-[10px] opacity-70">Fabrika (Boş) / Yüklü Tüketim</div>
                     <div className="font-black text-emerald-400 mt-0.5">
-                      Ş.İçi: {activeEngine.city} {calculationResult.unitSymbol}/100km • U.Yol: {activeEngine.highway}
+                      Ş.İçi: {calculationResult.effCityCons} • U.Yol: {calculationResult.effHwyCons} {calculationResult.unitSymbol}
                     </div>
                   </div>
 
@@ -3828,9 +4164,9 @@ export default function App() {
                     <div className="text-[10px] opacity-70 mb-1">Otoyol Sürüş Tarzı</div>
                     <div className="grid grid-cols-3 gap-1">
                       {[
-                        { id: 'eco', label: '90 km/s' },
-                        { id: 'normal', label: '110 km/s' },
-                        { id: 'fast', label: '130+ km/s' }
+                        { id: 'eco', label: '80-90 km/s' },
+                        { id: 'normal', label: '100-110' },
+                        { id: 'fast', label: '120+ km/s' }
                       ].map((st) => (
                         <button
                           key={st.id}
@@ -3857,8 +4193,10 @@ export default function App() {
                       className={`w-full px-2 py-1 rounded text-[11px] font-bold border ${darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'}`}
                     >
                       <option value={1}>1. Sınıf (Otomobil / Hafif Ticari)</option>
-                      <option value={2}>2. Sınıf (Minibüs / Panelvan ≥3.20m)</option>
-                      <option value={4}>4. Sınıf (Kamyon / Otobüs)</option>
+                      <option value={2}>2. Sınıf (Minibüs / Midibüs / Küçük Kamyon)</option>
+                      <option value={3}>3. Sınıf (Şehirler Arası Otobüs / 3 Akslı Kamyon)</option>
+                      <option value={4}>4. Sınıf (Kırkayak / 4-5 Akslı Kamyon)</option>
+                      <option value={5}>5. Sınıf (TIR / 6+ Akslı Çekici + Dorse)</option>
                       <option value={6}>6. Sınıf (Motosiklet)</option>
                     </select>
                   </div>
@@ -4449,6 +4787,7 @@ export default function App() {
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedOptionId(opt.id);
+                              setNavInitialSubMode('taximeter');
                               setActiveNavTab('navigation');
                             }}
                             className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-extrabold flex items-center gap-1"
@@ -4474,7 +4813,7 @@ export default function App() {
             </div>
           )}
 
-          {/* ADIM 7: SONUÇLAR, HARİTA & TERMAL FİŞ */}
+          {/* ADIM 7: SONUÇLAR, HIZLI ROTA ANİMASYONU, HARİTA & TERMAL FİŞ */}
           {step === 7 && activeOption && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4484,16 +4823,29 @@ export default function App() {
                   </span>
                   <h2 className="text-xl sm:text-2xl font-black mt-0.5 flex items-center gap-2">
                     <Receipt className="w-6 h-6 text-emerald-500" />
-                    Detay, Harita &amp; Termal Fiş
+                    Detay, Animasyon, Harita &amp; Termal Fiş
                   </h2>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => setActiveNavTab('navigation')}
+                    onClick={() => {
+                      setNavInitialSubMode('taximeter');
+                      setActiveNavTab('navigation');
+                    }}
                     className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition"
                   >
                     <Compass className="w-4 h-4" /> Canlı Navigasyonu Başlat (Taksimetre)
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setNavInitialSubMode('animation');
+                      setActiveNavTab('navigation');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition"
+                  >
+                    <Film className="w-4 h-4" /> Animasyon Modu (GIF/Video)
                   </button>
 
                   <button
@@ -4516,6 +4868,22 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {/* HIZLI ROTA ANİMASYONU ÖNİZLEME (KONUMA GÖRE CANLI) */}
+              <RouteAnimationStudio
+                compact={true}
+                itinerary={previewItinerary}
+                fromCity={fromCity}
+                toCity={toCity}
+                fromDistrict={fromDistrict}
+                toDistrict={toDistrict}
+                vehicleType={activeVehicleType}
+                darkMode={darkMode}
+                onOpenFullStudio={() => {
+                  setNavInitialSubMode('animation');
+                  setActiveNavTab('navigation');
+                }}
+              />
 
               <div className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${darkMode ? 'bg-slate-900/80 border-slate-800' : 'bg-white border-slate-200'}`}>
                 <div className="flex items-center gap-2 font-bold text-emerald-400">
@@ -4706,6 +5074,16 @@ export default function App() {
                     <div><b>B:</b> {toCity} / {toDistrict} / {toNeighborhood}</div>
                     <div><b>MOD:</b> {activeOption.title}</div>
                     <div><b>ARAÇ:</b> {brand} {model} ({activeEngine.name})</div>
+                    {(cargoTons > 0 || activeVehicleType !== 'car') && (
+                      <>
+                        <div className="text-orange-400">
+                          <b>YÜK:</b> {cargoTons} ton (+{(calculationResult.cargoFuelExtraCost || 0).toLocaleString('tr-TR')} ₺ ek yakıt)
+                        </div>
+                        <div className="text-amber-300">
+                          <b>LASTİK:</b> {vehicleTireBreakdown.tireCount} adet ({tireSize}) · ~{(calculationResult.routeTireCost || 0).toLocaleString('tr-TR')} ₺ aşınma
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="space-y-2 border-b border-dashed border-slate-600 pb-3">
@@ -4722,6 +5100,12 @@ export default function App() {
                       <span>NAKİT TOPLAM</span>
                       <span>{activeOption.totalCost.toLocaleString('tr-TR')} ₺</span>
                     </div>
+                    {cargoTons > 0 && (
+                      <div className="flex items-center justify-between text-[11px] text-orange-400 font-bold">
+                        <span>Ton Başı Taşıma Maliyeti ({cargoTons} ton)</span>
+                        <span>{Math.round(activeOption.totalCost / cargoTons).toLocaleString('tr-TR')} ₺/ton</span>
+                      </div>
+                    )}
                     {activeOption.ownershipCost > 0 && (
                       <div className="flex items-center justify-between text-[11px] text-sky-400">
                         <span>Amortisman/Bakım ({activeOption.drivenTotalKm} km)</span>

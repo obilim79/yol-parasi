@@ -25,13 +25,15 @@ import {
   Zap,
   AlertCircle,
   Crosshair,
-  Receipt
+  Receipt,
+  Film
 } from 'lucide-react';
 import {
   buildMultimodalItinerary,
   computeLiveTaximeterState,
   projectGpsOntoRoute
 } from '../utils/navigationEngine';
+import RouteAnimationStudio from './RouteAnimationStudio';
 
 function formatDistTr(km) {
   if (km < 1) return `${Math.max(10, Math.round(km * 1000))} m`;
@@ -217,6 +219,8 @@ export default function LiveNavigationView({
   darkMode,
   fromCity,
   toCity,
+  fromDistrict,
+  toDistrict,
   fromLabel,
   toLabel,
   fromCoord,
@@ -233,8 +237,11 @@ export default function LiveNavigationView({
   childCount,
   discountedCount,
   extraLuggageCount,
+  vehicleType = 'car',
+  initialSubMode = 'taximeter',
   onBackToWizard
 }) {
+  const [navSubMode, setNavSubMode] = useState(initialSubMode);
   const [currentKm, setCurrentKm] = useState(0);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simSpeed, setSimSpeed] = useState(30); // 1x, 10x, 30x, 80x
@@ -244,6 +251,10 @@ export default function LiveNavigationView({
   const [autoFollow, setAutoFollow] = useState(false);
   const [includeOwnershipInMeter, setIncludeOwnershipInMeter] = useState(false);
   const [checkpointToast, setCheckpointToast] = useState(null);
+
+  useEffect(() => {
+    setNavSubMode(initialSubMode);
+  }, [initialSubMode]);
 
   const gpsWatchIdRef = useRef(null);
   const lastSpokenStepIdRef = useRef(null);
@@ -261,7 +272,7 @@ export default function LiveNavigationView({
 
   // Seçili ulaşım modu için tam canlı yol tarifini üret
   const itinerary = useMemo(() => {
-    return buildMultimodalItinerary({
+    const built = buildMultimodalItinerary({
       modeId: activeModeId,
       option: activeOption,
       fromCity,
@@ -287,6 +298,11 @@ export default function LiveNavigationView({
       discountedCount,
       extraLuggageCount
     });
+    if (activeModeId === 'car_highway') {
+      if (vehicleType === 'truck') return { ...built, modeIcon: '🚛' };
+      if (vehicleType === 'bus') return { ...built, modeIcon: '🚌' };
+    }
+    return built;
   }, [
     activeModeId,
     activeOption,
@@ -305,7 +321,8 @@ export default function LiveNavigationView({
     adultCount,
     childCount,
     discountedCount,
-    extraLuggageCount
+    extraLuggageCount,
+    vehicleType
   ]);
 
   // Mod veya rota değiştiğinde sayacı temizle
@@ -503,6 +520,55 @@ export default function LiveNavigationView({
           );
         })}
       </div>
+
+      {/* ALT MOD SEÇİCİ: CANLI TAKSİMETRE vs SİNEMATİK ANİMASYON MODU (GIF / VİDEO) */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          onClick={() => setNavSubMode('taximeter')}
+          className={`p-3 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition ${
+            navSubMode === 'taximeter'
+              ? 'bg-emerald-600 border-emerald-500 text-white shadow-md'
+              : darkMode
+              ? 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+              : 'bg-white border-slate-200 text-slate-700'
+          }`}
+        >
+          <Gauge className="w-4 h-4" /> Canlı Taksimetre &amp; Yol Tarifi
+        </button>
+
+        <button
+          onClick={() => {
+            setIsSimulating(false);
+            setNavSubMode('animation');
+          }}
+          className={`p-3 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition ${
+            navSubMode === 'animation'
+              ? 'bg-blue-600 border-blue-500 text-white shadow-md'
+              : darkMode
+              ? 'bg-slate-900 border-slate-800 text-orange-400 hover:border-orange-500/40'
+              : 'bg-white border-slate-200 text-blue-700'
+          }`}
+        >
+          <Film className="w-4 h-4" /> Animasyon Modu (GIF / Video Dışa Aktar)
+        </button>
+      </div>
+
+      {/* ANİMASYON MODU (KONUMA GÖRE HARİTA ROTA ANİMASYONU & DIŞA AKTAR) */}
+      {navSubMode === 'animation' && (
+        <RouteAnimationStudio
+          itinerary={itinerary}
+          fromCity={fromCity}
+          toCity={toCity}
+          fromDistrict={fromDistrict}
+          toDistrict={toDistrict}
+          vehicleType={vehicleType}
+          darkMode={darkMode}
+          compact={false}
+        />
+      )}
+
+      {navSubMode === 'taximeter' && (
+        <>
 
       {/* CANLI GİŞE / BİLET GEÇİŞ BİLDİRİMİ (TOAST) */}
       {checkpointToast && (
@@ -862,6 +928,8 @@ export default function LiveNavigationView({
           </div>
         </section>
       </div>
+        </>
+      )}
     </main>
   );
 }
