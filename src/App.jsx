@@ -1175,8 +1175,24 @@ export default function App() {
   // OSRM Canlı Karayolu Rotası + Adım Adım Türkçe Yol Tarifi (/api/route/directions)
   useEffect(() => {
     let cancelled = false;
+    const air = calculateHaversineKm(fromCoord.lat, fromCoord.lng, toCoord.lat, toCoord.lng);
+    const instantEstKm = Math.max(1.0, Number((air * 1.26).toFixed(1)));
+    const instantEstMin = Math.max(4, Math.round((instantEstKm / 68) * 60 + 8));
+
+    // Konum değiştiği anda eski rota/mesafe verisini anında yenisiyle değiştir (0 ms tepki)
+    setOsrmData({
+      distanceKm: instantEstKm,
+      durationMin: instantEstMin,
+      polyline: [
+        [fromCoord.lat, fromCoord.lng],
+        [toCoord.lat, toCoord.lng]
+      ],
+      steps: [],
+      loading: true,
+      isFallback: true
+    });
+
     const fetchOsrm = async () => {
-      setOsrmData((prev) => ({ ...prev, loading: true }));
       try {
         const qs = new URLSearchParams({
           fromLat: String(fromCoord.lat),
@@ -1184,7 +1200,10 @@ export default function App() {
           toLat: String(toCoord.lat),
           toLng: String(toCoord.lng)
         });
-        const res = await fetch(`/api/route/directions?${qs.toString()}`);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        const res = await fetch(`/api/route/directions?${qs.toString()}`, { signal: ctrl.signal });
+        clearTimeout(timer);
         if (res.ok) {
           const data = await res.json();
           if (!cancelled && Array.isArray(data?.polyline) && data.polyline.length >= 2) {
@@ -1203,8 +1222,11 @@ export default function App() {
         // Direct OSRM fallback below
       }
       try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
         const url = `https://router.project-osrm.org/route/v1/driving/${fromCoord.lng},${fromCoord.lat};${toCoord.lng},${toCoord.lat}?overview=full&geometries=geojson`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
         const data = await res.json();
         if (!cancelled && data?.routes?.[0]) {
           const route = data.routes[0];
@@ -1223,11 +1245,9 @@ export default function App() {
         // Haversine fallback below
       }
       if (!cancelled) {
-        const air = calculateHaversineKm(fromCoord.lat, fromCoord.lng, toCoord.lat, toCoord.lng);
-        const estKm = Math.max(1.5, Number((air * 1.26).toFixed(1)));
         setOsrmData({
-          distanceKm: estKm,
-          durationMin: Math.round((estKm / 68) * 60 + 10),
+          distanceKm: instantEstKm,
+          durationMin: instantEstMin,
           polyline: [
             [fromCoord.lat, fromCoord.lng],
             [toCoord.lat, toCoord.lng]
@@ -3365,9 +3385,11 @@ export default function App() {
                     Konum Servisinden Otomatik Doldur (GPS veya Canlı Adres Ara)
                   </div>
                   <LocationAutocomplete
+                    key="loc-from"
                     side="from"
                     darkMode={darkMode}
                     accentColor="emerald"
+                    currentCoord={fromCoord}
                     onSelectLocation={(loc) => handleAutoFillLocation('from', loc)}
                   />
                 </div>
@@ -3569,9 +3591,11 @@ export default function App() {
                     Varış Adresini Otomatik Doldur (Canlı Adres Ara veya GPS)
                   </div>
                   <LocationAutocomplete
+                    key="loc-to"
                     side="to"
                     darkMode={darkMode}
                     accentColor="rose"
+                    currentCoord={toCoord}
                     onSelectLocation={(loc) => handleAutoFillLocation('to', loc)}
                   />
                 </div>

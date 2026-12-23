@@ -332,7 +332,7 @@ export default function LiveNavigationView({
     setCheckpointToast(null);
     prevCrossedCountRef.current = 0;
     lastSpokenStepIdRef.current = null;
-  }, [activeModeId, fromCity, toCity, fromCoord.lat, toCoord.lat]);
+  }, [activeModeId, fromCity, toCity, fromCoord.lat, fromCoord.lng, toCoord.lat, toCoord.lng]);
 
   // Canlı taksimetre & konum telemetrisini hesapla
   const telemetry = useMemo(
