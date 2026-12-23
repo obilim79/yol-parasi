@@ -14,7 +14,8 @@ import {
 import {
   searchTurkeyLocations,
   reverseGeocodeTurkey,
-  fetchOsrmDirections
+  fetchOsrmDirections,
+  lookupVehicleFuelWeb
 } from './geoService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -208,6 +209,19 @@ app.get('/api/geo/ip', async (req, res) => {
     return res.json({ ok: false, error: 'Ağ konum servisine erişilemedi' });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Live web / smart fuel consumption lookup for manual vehicles
+app.get('/api/vehicle/lookup', async (req, res) => {
+  try {
+    const query = String(req.query.q || '').trim();
+    const category = String(req.query.category || 'car');
+    const fuelHint = String(req.query.fuel || '');
+    const data = await lookupVehicleFuelWeb({ query, category, fuelHint });
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
   }
 });
 

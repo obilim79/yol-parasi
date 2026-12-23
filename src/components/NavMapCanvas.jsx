@@ -1,21 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Maximize2, LocateFixed, X } from 'lucide-react';
+import { Crosshair, Maximize2, LocateFixed, X, Layers } from 'lucide-react';
 
 // ============================================================================
-// TAM EKRAN CANLI NAVİGASYON HARİTASI (LEAFLET + ESRI + CANLI TAKSİMETRE İZLEME)
+// TAM EKRAN GERÇEK NAVİGASYON HARİTASI (iOS/SAFARI UYUMLU · 3 KATMAN · ALTERNATİF YOLLAR)
 // ============================================================================
+function computeBearingDeg(lat1, lng1, lat2, lng2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const y = Math.sin(toRad(lng2 - lng1)) * Math.cos(toRad(lat2));
+  const x =
+    Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+    Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
 export default function NavMapCanvas({
   fromPoint,
   toPoint,
   itinerary,
+  alternativeRoutes = [],
+  selectedAltId = 'route_fast',
+  onSelectAlternative,
   telemetry,
   isNavigating,
   vehicleType = 'car',
   activeModeId = 'car_highway',
   darkMode = true,
+  mapStyle = 'street', // 'street' | 'dark' | 'satellite'
+  onCycleMapStyle,
   pickMode = null, // 'from' | 'to' | null
   autoFollow = true,
-  liveGpsPos = null, // { lat, lng, accuracy }
+  liveGpsPos = null, // { lat, lng, accuracy, heading, speedKmh }
   onCancelPickMode,
   onPickCoordOnMap,
   onDragEndpoint,
@@ -24,10 +38,12 @@ export default function NavMapCanvas({
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
-  const tileLayerRef = useRef(null);
+  const baseLayerGroupRef = useRef(null);
+  const altLayerRef = useRef(null);
   const routeLayerRef = useRef(null);
   const liveLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
+  const prevNavigatingRef = useRef(false);
 
   const pickModeRef = useRef(pickMode);
   pickModeRef.current = pickMode;
@@ -35,12 +51,13 @@ export default function NavMapCanvas({
   onPickRef.current = onPickCoordOnMap;
   const onDragRef = useRef(onDragEndpoint);
   onDragRef.current = onDragEndpoint;
+  const onSelectAltRef = useRef(onSelectAlternative);
+  onSelectAltRef.current = onSelectAlternative;
 
   const [leafletReady, setLeafletReady] = useState(
     typeof window !== 'undefined' && Boolean(window.L)
   );
 
-  // Leaflet CDN yükleyici
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (window.L) {
@@ -64,7 +81,7 @@ export default function NavMapCanvas({
     }
   }, []);
 
-  // Harita ilk kurulumu
+  // Harita ilk kurulumu (Sıfır CSS invert filtresi — iPhone Safari & Android tam uyumlu!)
   useEffect(() => {
     if (!leafletReady || !containerRef.current || !window.L || mapRef.current) return;
     const L = window.L;
@@ -72,17 +89,12 @@ export default function NavMapCanvas({
     const map = L.map(containerRef.current, {
       zoomControl: false,
       attributionControl: false
-    }).setView([fromPoint.lat, fromPoint.lng], 9);
+    }).setView([fromPoint.lat, fromPoint.lng], 10);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    const tiles = L.tileLayer(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-      { maxZoom: 18, keepBuffer: 4 }
-    );
-    tiles.addTo(map);
-    tileLayerRef.current = tiles;
-
+    baseLayerGroupRef.current = L.layerGroup().addTo(map);
+    altLayerRef.current = L.layerGroup().addTo(map);
     routeLayerRef.current = L.layerGroup().addTo(map);
     markersLayerRef.current = L.layerGroup().addTo(map);
     liveLayerRef.current = L.layerGroup().addTo(map);
@@ -102,15 +114,83 @@ export default function NavMapCanvas({
     };
   }, [leafletReady]);
 
-  // Statik rota çizimi + A/B sürüklenebilir pinler + Gişe / Feribot / Hub işaretçileri
+  // Doğal Harita Katmanı Değiştirici (Yol Haritası / Doğal Koyu Harita / Uydu)
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current || !baseLayerGroupRef.current || !window.L) return;
+    const L = window.L;
+    const group = baseLayerGroupRef.current;
+    group.clearLayers();
+
+    if (mapStyle === 'dark') {
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 16, keepBuffer: 4 }
+      ).addTo(group);
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 16, keepBuffer: 4 }
+      ).addTo(group);
+    } else if (mapStyle === 'satellite') {
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18, keepBuffer: 4 }
+      ).addTo(group);
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18, keepBuffer: 4 }
+      ).addTo(group);
+    } else {
+      // Varsayılan: Net, yüksek detaylı Esri World Street Map (iOS/Android/Masaüstü %100 görünür!)
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 18, keepBuffer: 4 }
+      ).addTo(group);
+    }
+  }, [leafletReady, mapStyle]);
+
+  // Alternatif Yollar (Ücretli Otoyol vs Ücretsiz Devlet Yolu) + Ana Rota + Pinler
   useEffect(() => {
     if (!leafletReady || !mapRef.current || !window.L) return;
     const L = window.L;
     const map = mapRef.current;
+    const aGroup = altLayerRef.current;
     const rGroup = routeLayerRef.current;
     const mGroup = markersLayerRef.current;
+    aGroup.clearLayers();
     rGroup.clearLayers();
     mGroup.clearLayers();
+
+    // 1. Seçili olmayan alternatif yolları tıklanabilir ikincil çizgiler olarak çiz
+    if (!isNavigating && activeModeId === 'car_highway' && Array.isArray(alternativeRoutes)) {
+      alternativeRoutes.forEach((alt) => {
+        if (alt.id === selectedAltId || !Array.isArray(alt.polyline) || alt.polyline.length < 2) return;
+        const altLine = L.polyline(alt.polyline, {
+          color: alt.isTollFree ? '#0ea5e9' : '#64748b',
+          weight: 5,
+          opacity: 0.72,
+          dashArray: alt.isTollFree ? '10, 6' : '6, 6'
+        }).addTo(aGroup);
+
+        altLine.on('click', () => {
+          if (onSelectAltRef.current) onSelectAltRef.current(alt.id);
+        });
+
+        // Alternatif rota orta noktasına tıklanabilir bilgi etiketi koy
+        const midPt = alt.polyline[Math.floor(alt.polyline.length * 0.5)];
+        if (midPt) {
+          const pillIcon = L.divIcon({
+            className: 'yp-alt-pill',
+            html: `<div style="background:${alt.isTollFree ? '#0284c7' : '#334155'};color:#fff;padding:3px 8px;border-radius:9999px;font-size:10px;font-weight:800;white-space:nowrap;border:1.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.4);cursor:pointer;transform:translate(-50%,-50%);">${alt.isTollFree ? 'Ücretsiz' : 'Alternatif'} · ${alt.distanceKm} km</div>`,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0]
+          });
+          const pillMarker = L.marker(midPt, { icon: pillIcon }).addTo(aGroup);
+          pillMarker.on('click', () => {
+            if (onSelectAltRef.current) onSelectAltRef.current(alt.id);
+          });
+        }
+      });
+    }
 
     const poly =
       Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2
@@ -120,17 +200,20 @@ export default function NavMapCanvas({
             [toPoint.lat, toPoint.lng]
           ];
 
-    // Planlama modunda ana rota çizgisi (navigasyon sırasında dinamik katman çizer)
+    // 2. Planlama modunda ana seçili rota çizgisi
     if (!isNavigating) {
       L.polyline(poly, {
         color: '#0f172a',
-        weight: 8,
-        opacity: 0.35
+        weight: 9,
+        opacity: 0.45
       }).addTo(rGroup);
       L.polyline(poly, {
-        color: activeModeId === 'car_ferry' || activeModeId === 'sea_bus' || activeModeId === 'intercity_flight' ? '#0ea5e9' : '#10b981',
-        weight: 5,
-        opacity: 0.95,
+        color:
+          activeModeId === 'car_ferry' || activeModeId === 'sea_bus' || activeModeId === 'intercity_flight'
+            ? '#0284c7'
+            : '#10b981',
+        weight: 5.5,
+        opacity: 0.98,
         dashArray: activeModeId === 'intercity_flight' ? '10, 10' : undefined
       }).addTo(rGroup);
     }
@@ -167,7 +250,6 @@ export default function NavMapCanvas({
       if (onDragRef.current) onDragRef.current('to', p.lat, p.lng);
     });
 
-    // Gişe / Feribot / Havalimanı / Aktarma işaretçileri
     const makePoiPin = (sym, bg) =>
       L.divIcon({
         className: 'yp-poi-pin',
@@ -194,12 +276,12 @@ export default function NavMapCanvas({
       try {
         const isDesktop = window.innerWidth >= 768;
         map.fitBounds(L.latLngBounds(poly), {
-          paddingTopLeft: isDesktop ? [430, 50] : [36, 40],
-          paddingBottomRight: isDesktop ? [50, 50] : [36, 260],
+          paddingTopLeft: isDesktop ? [430, 50] : [36, 50],
+          paddingBottomRight: isDesktop ? [50, 50] : [36, 220],
           maxZoom: 14
         });
       } catch {
-        map.setView([fromPoint.lat, fromPoint.lng], 9);
+        map.setView([fromPoint.lat, fromPoint.lng], 10);
       }
     }
   }, [
@@ -215,11 +297,27 @@ export default function NavMapCanvas({
     toPoint.district,
     toPoint.province,
     itinerary,
+    alternativeRoutes,
+    selectedAltId,
     isNavigating,
     activeModeId
   ]);
 
-  // Canlı navigasyon katmanı (geçilen iz + kalan çizgi + canlı hareket eden araç & maliyet etiketi)
+  // Canlı Navigasyon Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current) return;
+    if (isNavigating && !prevNavigatingRef.current) {
+      const rawPos = telemetry?.position;
+      const lat = Array.isArray(rawPos) ? rawPos[0] : fromPoint.lat;
+      const lng = Array.isArray(rawPos) ? rawPos[1] : fromPoint.lng;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        mapRef.current.setView([lat, lng], 14, { animate: true });
+      }
+    }
+    prevNavigatingRef.current = isNavigating;
+  }, [leafletReady, isNavigating, fromPoint.lat, fromPoint.lng]);
+
+  // Canlı Navigasyon Katmanı (Geçilen Turuncu İz + Kalan Mavi Rota + Dönen Yön Oku + Canlı Maliyet Balonu)
   useEffect(() => {
     if (!leafletReady || !mapRef.current || !liveLayerRef.current || !window.L) return;
     const L = window.L;
@@ -229,10 +327,10 @@ export default function NavMapCanvas({
 
     if (liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
       L.circle([liveGpsPos.lat, liveGpsPos.lng], {
-        radius: Math.min(250, Math.max(25, liveGpsPos.accuracy || 40)),
-        color: '#38bdf8',
+        radius: Math.min(200, Math.max(20, liveGpsPos.accuracy || 35)),
+        color: '#0284c7',
         fillColor: '#38bdf8',
-        fillOpacity: 0.18,
+        fillOpacity: 0.22,
         weight: 1.5
       }).addTo(lGroup);
       L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
@@ -246,13 +344,17 @@ export default function NavMapCanvas({
 
     if (!isNavigating || !telemetry) return;
 
-    // Kalan rota (kesik mavi çizgi)
+    // Kalan rota (net parlak mavi yol şeridi)
     if (Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
       L.polyline(telemetry.remainingPolyline, {
-        color: '#38bdf8',
-        weight: 5,
-        opacity: 0.65,
-        dashArray: '8, 9'
+        color: '#0f172a',
+        weight: 9,
+        opacity: 0.45
+      }).addTo(lGroup);
+      L.polyline(telemetry.remainingPolyline, {
+        color: '#0284c7',
+        weight: 6,
+        opacity: 0.92
       }).addTo(lGroup);
     }
 
@@ -261,12 +363,24 @@ export default function NavMapCanvas({
     if (Array.isArray(passed) && passed.length >= 2) {
       L.polyline(passed, {
         color: '#f97316',
-        weight: 6.5,
-        opacity: 0.96
+        weight: 7,
+        opacity: 0.98
       }).addTo(lGroup);
     }
 
-    // Canlı hareket eden araç + üzerinde anlık maliyet balonu
+    const rawPos = telemetry.position;
+    const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
+    const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+
+    // İlerideki noktaya göre yön açısı (gerçek navigasyon yön oku!)
+    let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : 0;
+    if (!Number.isFinite(liveGpsPos?.heading) && Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
+      const nextPt = telemetry.remainingPolyline[1];
+      if (Number.isFinite(curLat) && Number.isFinite(curLng) && nextPt) {
+        headingDeg = computeBearingDeg(curLat, curLng, nextPt[0], nextPt[1]);
+      }
+    }
+
     const emoji =
       activeModeId === 'intercity_flight'
         ? '✈️'
@@ -278,6 +392,8 @@ export default function NavMapCanvas({
         ? '🚌'
         : vehicleType === 'truck'
         ? '🚛'
+        : vehicleType === 'moto'
+        ? '🏍️'
         : '🚗';
 
     const liveCostStr = `${Math.round(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR')} ₺`;
@@ -287,22 +403,22 @@ export default function NavMapCanvas({
       className: 'yp-live-vehicle',
       html: `
         <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-72%);pointer-events:none;">
-          <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.7);border-radius:9999px;padding:2px 9px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.5);margin-bottom:4px;font-variant-numeric:tabular-nums;">
+          <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.85);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.5);margin-bottom:5px;font-variant-numeric:tabular-nums;">
             ${liveCostStr} · ${liveKmStr}
           </div>
-          <div style="width:38px;height:38px;border-radius:9999px;background:#0f172a;border:3px solid #f97316;display:flex;align-items:center;justify-content:center;font-size:19px;box-shadow:0 6px 18px rgba(249,115,22,0.5);">
-            ${emoji}
+          <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
+            <div style="position:absolute;inset:-4px;transform:rotate(${Math.round(headingDeg)}deg);display:flex;justify-content:center;">
+              <div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:11px solid #f97316;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.6));"></div>
+            </div>
+            <div style="width:36px;height:36px;border-radius:9999px;background:#0f172a;border:3px solid #f97316;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 6px 18px rgba(249,115,22,0.55);">
+              ${emoji}
+            </div>
           </div>
         </div>
       `,
       iconSize: [0, 0],
       iconAnchor: [0, 0]
     });
-
-    // telemetry.position dizi ([lat, lng]) veya obje ({ lat, lng }) olabilir — ikisini de güvenle çöz
-    const rawPos = telemetry.position;
-    const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-    const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
 
     if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
       L.marker([curLat, curLng], { icon: vehicleIcon, zIndexOffset: 1000 }).addTo(lGroup);
@@ -324,8 +440,8 @@ export default function NavMapCanvas({
     try {
       const isDesktop = window.innerWidth >= 768;
       mapRef.current.fitBounds(window.L.latLngBounds(poly), {
-        paddingTopLeft: isDesktop ? [430, 50] : [36, 40],
-        paddingBottomRight: isDesktop ? [50, 50] : [36, 260],
+        paddingTopLeft: isDesktop ? [430, 50] : [36, 50],
+        paddingBottomRight: isDesktop ? [50, 50] : [36, 220],
         maxZoom: 14
       });
     } catch {
@@ -333,16 +449,19 @@ export default function NavMapCanvas({
     }
   };
 
+  const mapStyleLabel =
+    mapStyle === 'dark' ? 'Koyu' : mapStyle === 'satellite' ? 'Uydu' : 'Yol';
+
   return (
     <div className="fixed inset-0 z-0 select-none">
       <div
         ref={containerRef}
-        className={`w-full h-full ${darkMode ? 'dark-map-tiles' : ''} ${
+        className={`w-full h-full ${darkMode ? 'dark-map-controls' : ''} ${
           pickMode ? 'cursor-crosshair' : ''
         }`}
       />
 
-      {/* Haritadan Nokta Seçim Modu Üst Bandı (Masaüstünde sol panelin sağında ortalanır) */}
+      {/* Haritadan Nokta Seçim Modu Üst Bandı */}
       {pickMode && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 sm:left-[calc(50%+200px)] z-[1250] px-4 py-2.5 rounded-2xl bg-slate-950/95 text-white border border-slate-700 shadow-2xl flex items-center gap-3 backdrop-blur-md max-w-[calc(100vw-32px)]">
           <span
@@ -366,17 +485,23 @@ export default function NavMapCanvas({
         </div>
       )}
 
-      {/* Sağ Alt Harita Kontrol Düğmeleri (Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
+      {/* Sağ Alt Harita Kontrol Düğmeleri (Katman / Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
       <div className="fixed right-3 bottom-24 sm:bottom-28 z-[800] flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onCycleMapStyle}
+          title={`Harita Katmanı: ${mapStyleLabel} (Değiştirmek için tıkla)`}
+          className="px-2.5 h-10 rounded-xl border border-slate-700 bg-slate-900/95 text-slate-100 hover:bg-slate-800 shadow-lg flex items-center justify-center gap-1 text-[10px] font-black transition"
+        >
+          <Layers className="w-4 h-4 text-sky-400" />
+          <span>{mapStyleLabel}</span>
+        </button>
+
         <button
           type="button"
           onClick={onLocateUser}
           title="Konumumu Bul (GPS)"
-          className={`w-10 h-10 rounded-xl border shadow-lg flex items-center justify-center transition ${
-            darkMode
-              ? 'bg-slate-900/95 border-slate-700 text-emerald-400 hover:bg-slate-800'
-              : 'bg-white/95 border-slate-300 text-emerald-600 hover:bg-slate-50'
-          }`}
+          className="w-10 h-10 self-end rounded-xl border border-slate-700 bg-slate-900/95 text-emerald-400 hover:bg-slate-800 shadow-lg flex items-center justify-center transition"
         >
           <LocateFixed className="w-5 h-5" />
         </button>
@@ -385,11 +510,7 @@ export default function NavMapCanvas({
           type="button"
           onClick={handleFitRoute}
           title="Rotayı Ekrana Sığdır"
-          className={`w-10 h-10 rounded-xl border shadow-lg flex items-center justify-center transition ${
-            darkMode
-              ? 'bg-slate-900/95 border-slate-700 text-slate-200 hover:bg-slate-800'
-              : 'bg-white/95 border-slate-300 text-slate-700 hover:bg-slate-50'
-          }`}
+          className="w-10 h-10 self-end rounded-xl border border-slate-700 bg-slate-900/95 text-slate-200 hover:bg-slate-800 shadow-lg flex items-center justify-center transition"
         >
           <Maximize2 className="w-4 h-4" />
         </button>
@@ -399,12 +520,10 @@ export default function NavMapCanvas({
             type="button"
             onClick={onToggleAutoFollow}
             title={autoFollow ? 'Kamera Aracı Takip Ediyor' : 'Kamerayı Araca Kilitle'}
-            className={`w-10 h-10 rounded-xl border shadow-lg flex items-center justify-center transition ${
+            className={`w-10 h-10 self-end rounded-xl border shadow-lg flex items-center justify-center transition ${
               autoFollow
                 ? 'bg-orange-500 border-orange-400 text-white'
-                : darkMode
-                ? 'bg-slate-900/95 border-slate-700 text-slate-300'
-                : 'bg-white/95 border-slate-300 text-slate-700'
+                : 'bg-slate-900/95 border-slate-700 text-slate-300'
             }`}
           >
             <Crosshair className="w-4 h-4" />

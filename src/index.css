@@ -9,20 +9,17 @@
   }
 }
 
-/* Dark navigation filter for Esri/OSM map tiles (keeps markers/polylines vibrant) */
-.dark-map-tiles .leaflet-tile-pane {
-  filter: invert(96%) hue-rotate(188deg) brightness(92%) contrast(94%) saturate(80%);
-}
-.dark-map-tiles .leaflet-control-zoom a {
+/* Clean native map controls without WebKit-breaking CSS invert filter on tiles */
+.dark-map-controls .leaflet-control-zoom a {
   background-color: rgba(15, 23, 42, 0.92) !important;
   color: #e2e8f0 !important;
   border-color: #334155 !important;
 }
-.dark-map-tiles .leaflet-control-zoom a:hover {
+.dark-map-controls .leaflet-control-zoom a:hover {
   background-color: #1e293b !important;
 }
 .leaflet-container {
-  background: #0b1120 !important;
+  background: #1e293b !important;
 }
 
 /* Custom subtle scrollbars */

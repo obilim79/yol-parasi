@@ -283,13 +283,16 @@ export function calculateMultimodalRoute({
     price: tollOverrides[t.id] !== undefined && tollOverrides[t.id] !== '' ? Number(tollOverrides[t.id]) : t.price
   });
 
-  const geoTolls = detectTollsFromPolyline(liveTollGates, osrmData.polyline, axleClass).map(applyTollOverride);
-  const highwayTollsSingle =
-    geoTolls.length > 0
-      ? geoTolls
-      : !isIntraCity
-      ? getFallbackTollsForPair(liveTollGates, fromCity, toCity, axleClass).map(applyTollOverride)
-      : [];
+  const geoTolls = osrmData?.isTollFree
+    ? []
+    : detectTollsFromPolyline(liveTollGates, osrmData.polyline, axleClass).map(applyTollOverride);
+  const highwayTollsSingle = osrmData?.isTollFree
+    ? []
+    : geoTolls.length > 0
+    ? geoTolls
+    : !isIntraCity
+    ? getFallbackTollsForPair(liveTollGates, fromCity, toCity, axleClass).map(applyTollOverride)
+    : [];
   const totalTollCost = highwayTollsSingle.reduce((acc, t) => acc + t.price, 0) * tripMult;
 
   const destParkZoneId = toCity === 'İstanbul' ? 'ispark_1' : toCity === 'Bursa' ? 'bursa_local' : 'ankara_izmir';

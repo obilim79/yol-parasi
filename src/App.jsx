@@ -29,6 +29,8 @@ import {
   Train,
   Bus,
   Truck,
+  Bike,
+  Zap,
   ParkingSquare,
   Flag,
   CornerUpRight,
@@ -38,7 +40,11 @@ import {
   Clock,
   Fuel,
   Weight,
-  SlidersHorizontal
+  SlidersHorizontal,
+  ExternalLink,
+  Route,
+  CheckCircle2,
+  Wrench
 } from 'lucide-react';
 import {
   DEFAULT_FUEL_PRICES,
@@ -53,11 +59,14 @@ import {
   loadActiveVehicleId,
   persistActiveVehicleId,
   loadSavedRoutes,
-  persistSavedRoutes
+  persistSavedRoutes,
+  computeVehicleDrivvoAnalytics
 } from './utils/storage';
 import {
   calculateHaversineKm,
-  calculateMultimodalRoute
+  calculateMultimodalRoute,
+  detectTollsFromPolyline,
+  getFallbackTollsForPair
 } from './utils/routeCalculator';
 import {
   buildMultimodalItinerary,
@@ -89,6 +98,35 @@ function formatDistTr(km) {
   return `${km.toFixed(1).replace('.', ',')} km`;
 }
 
+// İstemci tarafı Valhalla Polyline6 çözücü (sunucu yedekli ücretsiz yol için)
+function decodePolyline6Client(str) {
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  const coords = [];
+  while (index < str.length) {
+    let shift = 0;
+    let result = 0;
+    let b;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+    shift = 0;
+    result = 0;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+    coords.push([Number((lat / 1e6).toFixed(6)), Number((lng / 1e6).toFixed(6))]);
+  }
+  return coords;
+}
+
 function NavStepIcon({ step, className = 'w-6 h-6' }) {
   if (!step) return <Navigation className={className} />;
   if (step.kind === 'toll') return <ShieldCheck className={className} />;
@@ -104,6 +142,7 @@ function NavStepIcon({ step, className = 'w-6 h-6' }) {
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(true);
+  const [mapStyle, setMapStyle] = useState('street'); // 'street' | 'dark' | 'satellite' — varsayılan net Yol Haritası (iPhone siyah ekran sıfır!)
   const [activeTab, setActiveTab] = useState('route'); // 'route' | 'saved' | 'garage' | 'prices'
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
@@ -123,9 +162,8 @@ export default function App() {
     lng: 28.9778
   });
 
-  // HARİTADAN TIKLAYARAK KONUM SEÇME MODU ('from' | 'to' | null)
-  const [pickMode, setPickMode] = useState(null);
-  const [toastMsg, setToastMsg] = useState(null); // { type: 'ok' | 'info' | 'warn', text: string }
+  const [pickMode, setPickMode] = useState(null); // 'from' | 'to' | null
+  const [toastMsg, setToastMsg] = useState(null);
 
   // KAYITLI ARAÇ GARAJI (localStorage)
   const [vehicles, setVehicles] = useState(() => loadSavedVehicles());
@@ -146,6 +184,15 @@ export default function App() {
     [vehicles, activeVehicleId]
   );
 
+  const totalUrgentReminders = useMemo(
+    () =>
+      vehicles.reduce(
+        (sum, v) => sum + computeVehicleDrivvoAnalytics(v).urgentReminderCount,
+        0
+      ),
+    [vehicles]
+  );
+
   // KAYITLI 10 GÜZERGÂH (localStorage)
   const [savedRoutes, setSavedRoutes] = useState(() => loadSavedRoutes());
 
@@ -156,7 +203,7 @@ export default function App() {
   // HIZLI YOLCULUK AYARLARI
   const [selectedModeId, setSelectedModeId] = useState('car_highway');
   const [isRoundTrip, setIsRoundTrip] = useState(false);
-  const [trafficLevel, setTrafficLevel] = useState('normal'); // fluent | normal | heavy
+  const [trafficLevel, setTrafficLevel] = useState('normal');
   const [parkingHours, setParkingHours] = useState(2);
   const [passengers, setPassengers] = useState(1);
 
@@ -173,35 +220,64 @@ export default function App() {
     fetchedAt: new Date().toISOString()
   });
 
-  // OSRM KARAYOLU ROTASI & ADIM ADIM TARİF
-  const [osrmData, setOsrmData] = useState({
-    distanceKm: 154.8,
-    durationMin: 112,
-    polyline: [
-      [40.2244, 28.9512],
-      [41.0338, 28.9778]
-    ],
-    steps: [],
-    loading: false,
-    isFallback: true
-  });
+  // ÇOKLU ALTERNATİF ROTALAR (ÜCRETLİ OTOYOL + ÜCRETSİZ DEVLET YOLU)
+  const [routeAlternatives, setRouteAlternatives] = useState([
+    {
+      id: 'route_fast',
+      label: 'En Hızlı Rota (Otoyol)',
+      isTollFree: false,
+      distanceKm: 154.8,
+      durationMin: 112,
+      polyline: [
+        [40.2244, 28.9512],
+        [41.0338, 28.9778]
+      ],
+      steps: []
+    }
+  ]);
+  const [selectedAltId, setSelectedAltId] = useState('route_fast');
+  const [routesLoading, setRoutesLoading] = useState(false);
 
-  // CANLI NAVİGASYON & TAKSİMETRE STATE
+  const selectedRouteAlt = useMemo(
+    () =>
+      routeAlternatives.find((r) => r.id === selectedAltId) || routeAlternatives[0],
+    [routeAlternatives, selectedAltId]
+  );
+
+  const osrmData = useMemo(
+    () => ({
+      distanceKm: selectedRouteAlt?.distanceKm ?? 10,
+      durationMin: selectedRouteAlt?.durationMin ?? 15,
+      polyline: selectedRouteAlt?.polyline || [
+        [fromPoint.lat, fromPoint.lng],
+        [toPoint.lat, toPoint.lng]
+      ],
+      steps: selectedRouteAlt?.steps || [],
+      isTollFree: Boolean(selectedRouteAlt?.isTollFree),
+      loading: routesLoading
+    }),
+    [selectedRouteAlt, fromPoint, toPoint, routesLoading]
+  );
+
+  // CANLI NAVİGASYON & GERÇEKLEŞEN MALİYET STATE
   const [isNavigating, setIsNavigating] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
-  const [simSpeed, setSimSpeed] = useState(30); // 1x | 10x | 30x | 80x
+  const [simSpeed, setSimSpeed] = useState(30);
   const [currentKm, setCurrentKm] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [isRealGpsTracking, setIsRealGpsTracking] = useState(false);
   const [liveGpsPos, setLiveGpsPos] = useState(null);
+  const [liveSpeedKmh, setLiveSpeedKmh] = useState(0);
   const [checkpointToast, setCheckpointToast] = useState(null);
+  const [tripSummaryModal, setTripSummaryModal] = useState(null);
 
   const gpsWatchRef = useRef(null);
   const prevCrossedRef = useRef(0);
   const lastSpokenRef = useRef(null);
+  const lastRerouteMsRef = useRef(0);
 
-  // MODALLAR (ANİMASYON STÜDYOSU & MALİYET FİŞİ)
+  // MODALLAR
   const [showAnimModal, setShowAnimModal] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
@@ -216,7 +292,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMsg]);
 
-  // CANLI FİYAT SENKRONİZASYONU (/api/prices/all)
+  // CANLI FİYAT SENKRONİZASYONU
   const syncLivePrices = useCallback(
     async (force = false) => {
       setPriceSyncState((p) => ({ ...p, loading: true }));
@@ -249,7 +325,7 @@ export default function App() {
           return;
         }
       } catch {
-        // yerel tarifeler aktif kalır
+        // yerel tarifeler aktif
       }
       setPriceSyncState((p) => ({ ...p, loading: false }));
     },
@@ -260,28 +336,32 @@ export default function App() {
     syncLivePrices(false);
   }, [syncLivePrices]);
 
-  // ANLIK OSRM ROTA & ADIM ADIM YOL TARİFİ ÇEKİMİ (0 ms ANINDA YENİLENİR)
+  // ÜCRETLİ + ÜCRETSİZ ALTERNATİF KARAYOLU ROTALARINI ÇEK (/api/route/directions + doğrudan OSRM & Valhalla yedeği)
   useEffect(() => {
     let cancelled = false;
     const air = calculateHaversineKm(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng);
     const estKm = Math.max(0.8, Number((air * 1.26).toFixed(1)));
     const estMin = Math.max(4, Math.round((estKm / 66) * 60 + 6));
 
-    // Konum değiştiği anda eski rotayı hemen yenisiyle değiştir
-    setOsrmData({
-      distanceKm: estKm,
-      durationMin: estMin,
-      polyline: [
-        [fromPoint.lat, fromPoint.lng],
-        [toPoint.lat, toPoint.lng]
-      ],
-      steps: [],
-      loading: true,
-      isFallback: true
-    });
+    setRoutesLoading(true);
+    setRouteAlternatives([
+      {
+        id: 'route_fast',
+        label: 'En Hızlı Rota (Otoyol)',
+        isTollFree: false,
+        distanceKm: estKm,
+        durationMin: estMin,
+        polyline: [
+          [fromPoint.lat, fromPoint.lng],
+          [toPoint.lat, toPoint.lng]
+        ],
+        steps: []
+      }
+    ]);
+    setSelectedAltId('route_fast');
 
-    const loadRoute = async () => {
-      // 1. Kendi sunucumuz (/api/route/directions)
+    const loadAlternatives = async () => {
+      // 1. Önce kendi backend servisimiz (OSRM + Valhalla Ücretsiz Yol paralel)
       try {
         const qs = new URLSearchParams({
           fromLat: String(fromPoint.lat),
@@ -290,60 +370,141 @@ export default function App() {
           toLng: String(toPoint.lng)
         });
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 5000);
+        const t = setTimeout(() => ctrl.abort(), 9000);
         const res = await fetch(`/api/route/directions?${qs.toString()}`, { signal: ctrl.signal });
         clearTimeout(t);
         if (res.ok) {
           const data = await res.json();
+          if (!cancelled && Array.isArray(data?.alternatives) && data.alternatives.length > 0) {
+            setRouteAlternatives(data.alternatives);
+            setSelectedAltId(data.alternatives[0].id);
+            setRoutesLoading(false);
+            return;
+          }
           if (!cancelled && Array.isArray(data?.polyline) && data.polyline.length >= 2) {
-            setOsrmData({
-              distanceKm: data.distanceKm,
-              durationMin: data.durationMin,
-              polyline: data.polyline,
-              steps: Array.isArray(data.steps) ? data.steps : [],
-              loading: false,
-              isFallback: false
-            });
+            setRouteAlternatives([
+              {
+                id: 'route_fast',
+                label: 'En Hızlı Rota (Otoyol)',
+                isTollFree: false,
+                distanceKm: data.distanceKm,
+                durationMin: data.durationMin,
+                polyline: data.polyline,
+                steps: data.steps || []
+              }
+            ]);
+            setSelectedAltId('route_fast');
+            setRoutesLoading(false);
             return;
           }
         }
       } catch {
-        // doğrudan OSRM yedeğine geç
+        // Doğrudan istemci OSRM + Valhalla yedeğine geç
       }
 
-      // 2. Doğrudan genel OSRM
-      try {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 5000);
-        const url = `https://router.project-osrm.org/route/v1/driving/${fromPoint.lng},${fromPoint.lat};${toPoint.lng},${toPoint.lat}?overview=full&geometries=geojson`;
-        const res = await fetch(url, { signal: ctrl.signal });
-        clearTimeout(t);
-        if (res.ok) {
-          const data = await res.json();
-          const route = data?.routes?.[0];
-          if (!cancelled && route) {
-            const coords = (route.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
-            setOsrmData({
-              distanceKm: Number((route.distance / 1000).toFixed(1)),
-              durationMin: Math.round(route.duration / 60),
-              polyline: coords,
-              steps: [],
-              loading: false,
-              isFallback: false
-            });
-            return;
-          }
+      // 2. Doğrudan genel OSRM (hızlı) + Valhalla (ücretsiz yol) paralel çekim
+      const alts = [];
+      const [osrmDirect, valDirect] = await Promise.allSettled([
+        (async () => {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 6500);
+          const url = `https://router.project-osrm.org/route/v1/driving/${fromPoint.lng},${fromPoint.lat};${toPoint.lng},${toPoint.lat}?alternatives=2&overview=full&geometries=geojson&steps=true`;
+          const r = await fetch(url, { signal: ctrl.signal });
+          clearTimeout(t);
+          return r.ok ? await r.json() : null;
+        })(),
+        (async () => {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 7500);
+          const r = await fetch('https://valhalla1.openstreetmap.de/route', {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              locations: [
+                { lat: fromPoint.lat, lon: fromPoint.lng },
+                { lat: toPoint.lat, lon: toPoint.lng }
+              ],
+              costing: 'auto',
+              costing_options: { auto: { use_tolls: 0, use_ferry: 0, use_highways: 0.35 } },
+              directions_options: { units: 'kilometers', language: 'tr-TR' }
+            })
+          });
+          clearTimeout(t);
+          return r.ok ? await r.json() : null;
+        })()
+      ]);
+
+      if (osrmDirect.status === 'fulfilled' && osrmDirect.value?.routes?.length > 0) {
+        osrmDirect.value.routes.slice(0, 2).forEach((route, idx) => {
+          const coords = (route.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
+          alts.push({
+            id: idx === 0 ? 'route_fast' : `route_alt_${idx}`,
+            label: idx === 0 ? 'En Hızlı Rota (Otoyol)' : `Alternatif Yol ${idx}`,
+            isTollFree: false,
+            distanceKm: Number((route.distance / 1000).toFixed(1)),
+            durationMin: Math.max(2, Math.round(route.duration / 60)),
+            polyline: coords,
+            steps: []
+          });
+        });
+      }
+
+      if (valDirect.status === 'fulfilled' && valDirect.value?.trip?.legs?.[0]?.shape) {
+        const leg = valDirect.value.trip.legs[0];
+        const poly = decodePolyline6Client(leg.shape);
+        const tfKm = Number((valDirect.value.trip.summary?.length || estKm).toFixed(1));
+        const tfMin = Math.max(2, Math.round((valDirect.value.trip.summary?.time || 0) / 60));
+        const steps = (leg.maneuvers || []).map((m, i) => {
+          const pt = poly[Math.min(poly.length - 1, Math.max(0, m.begin_shape_index || 0))] || [fromPoint.lat, fromPoint.lng];
+          return {
+            id: `val_c_${i}`,
+            atKm: 0,
+            distanceKm: Number((m.length || 0).toFixed(2)),
+            durationMin: Number(((m.time || 0) / 60).toFixed(1)),
+            kind: m.type <= 3 ? 'depart' : m.type <= 6 ? 'arrive' : 'turn',
+            modifier: 'straight',
+            title: (m.instruction || 'Devam edin').split('.')[0].slice(0, 56),
+            instruction: m.instruction || 'Devam edin',
+            roadOrLine: (m.street_names || []).join(' · ') || 'Devlet Yolu',
+            lat: pt[0],
+            lng: pt[1],
+            checkpointCost: 0
+          };
+        });
+        let runKm = 0;
+        steps.forEach((s) => {
+          s.atKm = Number(runKm.toFixed(2));
+          runKm += s.distanceKm;
+        });
+
+        const primary = alts[0];
+        if (!primary || Math.abs(tfKm - primary.distanceKm) >= 2.5 || Math.abs(tfMin - primary.durationMin) >= 5) {
+          alts.push({
+            id: 'route_toll_free',
+            label: 'Ücretsiz Yol (Gişesiz)',
+            isTollFree: true,
+            distanceKm: tfKm,
+            durationMin: tfMin,
+            polyline: poly,
+            steps
+          });
+        } else {
+          primary.isTollFree = true;
+          primary.label = 'En Hızlı Rota (Ücretsiz)';
         }
-      } catch {
-        // Haversine tahmini kalır
       }
 
       if (!cancelled) {
-        setOsrmData((prev) => ({ ...prev, loading: false }));
+        if (alts.length > 0) {
+          setRouteAlternatives(alts);
+          setSelectedAltId(alts[0].id);
+        }
+        setRoutesLoading(false);
       }
     };
 
-    loadRoute();
+    loadAlternatives();
     return () => {
       cancelled = true;
     };
@@ -385,6 +546,54 @@ export default function App() {
       passengers
     ]
   );
+
+  // HER ALTERNATİF YOL (ÜCRETLİ OTOYOL vs ÜCRETSİZ YOL) İÇİN HIZLI MALİYET ÖZETİ
+  const alternativeCostCards = useMemo(() => {
+    const tripMult = isRoundTrip ? 2 : 1;
+    const axleClass = Number(activeVehicle.axleClass) || 1;
+    const avgCons = calculationResult.effCityCons * 0.25 + calculationResult.effHwyCons * 0.75;
+    const unitPrice = calculationResult.unitPrice;
+    const isIntra = fromPoint.province === toPoint.province;
+
+    return routeAlternatives.map((alt) => {
+      const fuelAmt = Math.round(((alt.distanceKm * tripMult * avgCons) / 100) * unitPrice);
+      let tolls = [];
+      if (!alt.isTollFree) {
+        const det = detectTollsFromPolyline(liveTollGates, alt.polyline, axleClass);
+        tolls =
+          det.length > 0
+            ? det
+            : !isIntra && alt.id === 'route_fast'
+            ? getFallbackTollsForPair(liveTollGates, fromPoint.province, toPoint.province, axleClass)
+            : [];
+      }
+      const tollAmt =
+        tolls.reduce((s, t) => {
+          const ov = tollOverrides[t.id];
+          return s + (ov !== undefined && ov !== '' ? Number(ov) : t.price);
+        }, 0) * tripMult;
+      const total = fuelAmt + tollAmt + (calculationResult.parkingCost || 0);
+      return {
+        ...alt,
+        fuelAmt,
+        tollAmt,
+        totalCost: total,
+        effectivelyTollFree: alt.isTollFree || tollAmt === 0
+      };
+    });
+  }, [
+    routeAlternatives,
+    isRoundTrip,
+    activeVehicle.axleClass,
+    calculationResult.effCityCons,
+    calculationResult.effHwyCons,
+    calculationResult.unitPrice,
+    calculationResult.parkingCost,
+    liveTollGates,
+    tollOverrides,
+    fromPoint.province,
+    toPoint.province
+  ]);
 
   const activeOption = useMemo(
     () =>
@@ -442,14 +651,14 @@ export default function App() {
     [itinerary, currentKm]
   );
 
-  // Rota veya mod değiştiğinde canlı taksimetreyi sıfırla
+  // Rota veya mod değiştiğinde canlı sayacı sıfırla
   useEffect(() => {
     setCurrentKm(0);
     setIsSimulating(false);
     setCheckpointToast(null);
     prevCrossedRef.current = 0;
     lastSpokenRef.current = null;
-  }, [selectedModeId, fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
+  }, [selectedModeId, selectedAltId, fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
 
   // Gişe / Feribot / Aktarma geçildiğinde anlık bildirim
   useEffect(() => {
@@ -490,19 +699,21 @@ export default function App() {
     }
   }, [isNavigating, voiceEnabled, telemetry.currentStep, currentKm, isSimulating, isRealGpsTracking]);
 
-  // Canlı Sürüş Simülasyonu (KM arttıkça maliyet gerçek zamanlı artar)
+  // Canlı Sürüş Simülasyonu
   useEffect(() => {
     if (!isNavigating || !isSimulating) return;
     const avgKmPerSecReal = Math.max(
       0.01,
       itinerary.totalDistanceKm / Math.max(60, itinerary.totalDurationMin * 60)
     );
+    setLiveSpeedKmh(Math.round(avgKmPerSecReal * 3600));
     const tickMs = 100;
     const timer = setInterval(() => {
       setCurrentKm((prev) => {
         const next = prev + avgKmPerSecReal * simSpeed * (tickMs / 1000);
         if (next >= itinerary.totalDistanceKm) {
           setIsSimulating(false);
+          setLiveSpeedKmh(0);
           return itinerary.totalDistanceKm;
         }
         return next;
@@ -511,7 +722,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [isNavigating, isSimulating, simSpeed, itinerary.totalDistanceKm, itinerary.totalDurationMin]);
 
-  // Gerçek GPS Takibi (watchPosition)
+  // Gerçek GPS Takibi (watchPosition + Rota Dışı Yeniden Hesaplama!)
   const stopRealGpsTracking = useCallback(() => {
     if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(gpsWatchRef.current);
@@ -535,8 +746,16 @@ export default function App() {
     setIsRealGpsTracking(true);
     gpsWatchRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        const { latitude, longitude, accuracy } = pos.coords;
-        setLiveGpsPos({ lat: latitude, lng: longitude, accuracy });
+        const { latitude, longitude, accuracy, heading, speed } = pos.coords;
+        const kmh = Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : 0;
+        setLiveSpeedKmh(kmh);
+        setLiveGpsPos({
+          lat: latitude,
+          lng: longitude,
+          accuracy,
+          heading: Number.isFinite(heading) ? heading : undefined,
+          speedKmh: kmh
+        });
         const projected = projectGpsOntoRoute(
           itinerary.polyline,
           itinerary.cumKm,
@@ -545,17 +764,30 @@ export default function App() {
         );
         if (projected && Number.isFinite(projected.snappedKm)) {
           setCurrentKm(projected.snappedKm);
+          // Rotadan >200 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla!
+          if (
+            projected.offRouteMeters > 200 &&
+            Date.now() - lastRerouteMsRef.current > 15000
+          ) {
+            lastRerouteMsRef.current = Date.now();
+            showToast('info', 'Rotadan çıkıldı — yeni konumunuzdan rota yeniden hesaplanıyor...');
+            setFromPoint((prev) => ({
+              ...prev,
+              lat: Number(latitude.toFixed(6)),
+              lng: Number(longitude.toFixed(6))
+            }));
+          }
         }
       },
       () => {
         stopRealGpsTracking();
         showToast(
           'warn',
-          'Canlı GPS sinyali alınamadı — Sürüşü haritada izlemek için Simülasyon (Başlat) başlatıldı.'
+          'Canlı GPS sinyali alınamadı — Haritada canlı takip için Sürüş Simülasyonu başlatıldı.'
         );
         setIsSimulating(true);
       },
-      { enableHighAccuracy: true, timeout: 9000, maximumAge: 5000 }
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 3000 }
     );
   };
 
@@ -582,7 +814,6 @@ export default function App() {
     [showToast]
   );
 
-  // Harita üzerindeki sağ alt "Konumumu Bul" düğmesi
   const handleLocateMeButton = async () => {
     showToast('info', 'GPS konumunuz aranıyor...');
     const res = await detectUserLocationSmart();
@@ -620,18 +851,57 @@ export default function App() {
   };
 
   const stopNavigation = () => {
+    const driven = Number(telemetry.currentKm) || 0;
+    const actualCash = Number(telemetry.liveCashTotal) || 0;
+    const plannedTotal = Number(activeOption?.totalCost) || 0;
+
     setIsNavigating(false);
     setIsSimulating(false);
     stopRealGpsTracking();
     setSidebarOpen(true);
+
+    if (driven >= 0.5) {
+      setTripSummaryModal({
+        from: `${fromPoint.district}, ${fromPoint.province}`,
+        to: `${toPoint.district}, ${toPoint.province}`,
+        drivenKm: Number(driven.toFixed(1)),
+        plannedKm: itinerary.totalDistanceKm,
+        actualCost: Math.round(actualCash),
+        plannedCost: Math.round(plannedTotal),
+        fuelCost: Math.round(Number(telemetry.liveFuelOrMeterCost) || 0),
+        tollCost: Math.round(
+          (Number(telemetry.liveTollAndFerryCost) || 0) +
+            (Number(telemetry.liveTicketCost) || 0) +
+            (Number(telemetry.liveParkingCost) || 0)
+        )
+      });
+    }
   };
 
-  // KAYITLI ROTA İŞLEMLERİ (MAKS 10)
-  const handleSaveRoute = (newRoute) => {
-    setSavedRoutes((prev) => {
-      if (prev.length >= MAX_SAVED_ROUTES) return prev;
-      return [newRoute, ...prev];
+  const handleLogTripToDrivvo = () => {
+    if (!tripSummaryModal) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const nextOdo = Math.round((Number(activeVehicle.odometerKm) || 0) + tripSummaryModal.drivenKm);
+    const newExp = {
+      id: `exp_trip_${Date.now()}`,
+      date: today,
+      category: 'trip',
+      amount: tripSummaryModal.actualCost,
+      odometerKm: nextOdo,
+      liters: 0,
+      note: `Navigasyon: ${tripSummaryModal.from} → ${tripSummaryModal.to} (${tripSummaryModal.drivenKm} km)`
+    };
+    handleUpdateActiveVehicle({
+      odometerKm: nextOdo,
+      expenses: [newExp, ...(activeVehicle.expenses || [])]
     });
+    setTripSummaryModal(null);
+    showToast('ok', `Yolculuk (${tripSummaryModal.actualCost} ₺ · ${tripSummaryModal.drivenKm} km) ${activeVehicle.nickname} defterine kaydedildi!`);
+  };
+
+  // KAYITLI ROTA İŞLEMLERİ
+  const handleSaveRoute = (newRoute) => {
+    setSavedRoutes((prev) => (prev.length >= MAX_SAVED_ROUTES ? prev : [newRoute, ...prev]));
     showToast('ok', `"${newRoute.name}" güzergâhı kaydedildi.`);
   };
 
@@ -663,7 +933,7 @@ export default function App() {
   const handleAddVehicle = (veh) => {
     setVehicles((prev) => [veh, ...prev]);
     setActiveVehicleId(veh.id);
-    if (veh.vehicleType === 'truck' || veh.vehicleType === 'bus') {
+    if (['truck', 'bus', 'van', 'moto'].includes(veh.vehicleType)) {
       setSelectedModeId('car_highway');
     }
   };
@@ -671,7 +941,7 @@ export default function App() {
   const handleSelectVehicle = (id) => {
     setActiveVehicleId(id);
     const chosen = vehicles.find((v) => v.id === id);
-    if (chosen && (chosen.vehicleType === 'truck' || chosen.vehicleType === 'bus')) {
+    if (chosen && ['truck', 'bus', 'van', 'moto'].includes(chosen.vehicleType)) {
       setSelectedModeId('car_highway');
     }
   };
@@ -699,6 +969,7 @@ export default function App() {
       '========================================',
       `KALKIŞ : ${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`,
       `VARIŞ  : ${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`,
+      `GÜZERGÂH: ${selectedRouteAlt?.label || 'Otoyol'}`,
       `MESAFE : ${formatDistTr(calculationResult.totalRawKm * (isRoundTrip ? 2 : 1))} (${isRoundTrip ? 'Gidiş-Dönüş' : 'Tek Yön'})`,
       `ARAÇ   : ${activeVehicle.nickname} (${activeVehicle.engineName})`,
       ...(activeVehicle.cargoTons > 0 || activeVehicle.vehicleType !== 'car'
@@ -719,7 +990,7 @@ export default function App() {
       '========================================'
     ];
     return lines.join('\n');
-  }, [activeOption, fromPoint, toPoint, calculationResult, isRoundTrip, activeVehicle]);
+  }, [activeOption, fromPoint, toPoint, selectedRouteAlt, calculationResult, isRoundTrip, activeVehicle]);
 
   const handleCopyReceipt = async () => {
     try {
@@ -733,23 +1004,43 @@ export default function App() {
 
   const fromLabel = `${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`;
   const toLabel = `${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`;
+  const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${fromPoint.lat},${fromPoint.lng}&destination=${toPoint.lat},${toPoint.lng}&travelmode=driving`;
 
   const panelBg = darkMode
     ? 'bg-slate-900/95 border-slate-800 text-slate-100'
     : 'bg-white/95 border-slate-200 text-slate-900';
 
+  const renderActiveVehicleIcon = () => {
+    if (activeVehicle.vehicleType === 'truck') return <Truck className="w-4 h-4 text-orange-400 shrink-0" />;
+    if (activeVehicle.vehicleType === 'bus') return <Bus className="w-4 h-4 text-sky-400 shrink-0" />;
+    if (activeVehicle.vehicleType === 'ev') return <Zap className="w-4 h-4 text-emerald-400 shrink-0" />;
+    if (activeVehicle.vehicleType === 'moto') return <Bike className="w-4 h-4 text-amber-400 shrink-0" />;
+    if (activeVehicle.vehicleType === 'van') return <Truck className="w-4 h-4 text-teal-400 shrink-0" />;
+    return <Car className="w-4 h-4 text-emerald-400 shrink-0" />;
+  };
+
   return (
     <div className={`w-screen h-screen overflow-hidden relative font-sans ${darkMode ? 'text-slate-100' : 'text-slate-900'}`}>
-      {/* 1. TAM EKRAN CANLI HARİTA */}
+      {/* 1. TAM EKRAN GERÇEK HARİTA (iOS/Android/Masaüstü SIFIR SİYAH EKRAN) */}
       <NavMapCanvas
         fromPoint={fromPoint}
         toPoint={toPoint}
         itinerary={itinerary}
+        alternativeRoutes={routeAlternatives}
+        selectedAltId={selectedAltId}
+        onSelectAlternative={(altId) => {
+          setSelectedAltId(altId);
+          setSelectedModeId('car_highway');
+        }}
         telemetry={telemetry}
         isNavigating={isNavigating}
         vehicleType={activeVehicle.vehicleType}
         activeModeId={activeOption?.id || 'car_highway'}
         darkMode={darkMode}
+        mapStyle={mapStyle}
+        onCycleMapStyle={() =>
+          setMapStyle((s) => (s === 'street' ? 'dark' : s === 'dark' ? 'satellite' : 'street'))
+        }
         pickMode={pickMode}
         autoFollow={autoFollow}
         liveGpsPos={liveGpsPos}
@@ -794,7 +1085,7 @@ export default function App() {
       {/* 2. SADE YÜZEN SOL NAVİGASYON PANELİ */}
       {sidebarOpen && (
         <aside
-          className={`fixed top-3 left-3 bottom-3 w-[calc(100vw-24px)] sm:w-[400px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden ${panelBg}`}
+          className={`fixed top-3 left-3 bottom-3 w-[calc(100vw-24px)] sm:w-[404px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden ${panelBg}`}
         >
           {/* ÜST BAŞLIK */}
           <header
@@ -811,7 +1102,7 @@ export default function App() {
                   Yol Parası
                 </h1>
                 <p className="text-[10px] opacity-65 mt-0.5 truncate">
-                  Canlı Navigasyon &amp; Maliyet Taksimetresi
+                  Canlı Navigasyon · Maliyet &amp; Araç Defteri
                 </p>
               </div>
             </div>
@@ -832,7 +1123,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
-                title={darkMode ? 'Gündüz Haritası' : 'Gece Haritası'}
+                title={darkMode ? 'Açık Tema' : 'Koyu Tema'}
                 className={`p-2 rounded-xl border transition ${
                   darkMode ? 'bg-slate-950 border-slate-800 hover:border-slate-700' : 'bg-slate-50 border-slate-200'
                 }`}
@@ -853,7 +1144,7 @@ export default function App() {
             </div>
           </header>
 
-          {/* 4 SADE SEKME: ROTA · ROTALARIM · GARAJIM · TARİFELER */}
+          {/* 4 SADE SEKME */}
           <nav
             className={`grid grid-cols-4 gap-1 p-1.5 border-b shrink-0 ${
               darkMode ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-100/80'
@@ -862,7 +1153,12 @@ export default function App() {
             {[
               { id: 'route', label: 'Rota', icon: Navigation },
               { id: 'saved', label: `Rotalar (${savedRoutes.length})`, icon: Bookmark },
-              { id: 'garage', label: 'Garajım', icon: Car },
+              {
+                id: 'garage',
+                label: 'Garajım',
+                badge: totalUrgentReminders > 0 ? totalUrgentReminders : null,
+                icon: Car
+              },
               { id: 'prices', label: 'Tarifeler', icon: Tag }
             ].map((t) => {
               const Icon = t.icon;
@@ -872,7 +1168,7 @@ export default function App() {
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
-                  className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center gap-0.5 transition ${
+                  className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : darkMode
@@ -882,6 +1178,11 @@ export default function App() {
                 >
                   <Icon className="w-3.5 h-3.5" />
                   <span className="truncate">{t.label}</span>
+                  {t.badge && (
+                    <span className="absolute top-1 right-1.5 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                      {t.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -889,10 +1190,9 @@ export default function App() {
 
           {/* PANEL İÇERİĞİ */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-            {/* SEKME 1: ROTA & NAVİGASYON */}
+            {/* SEKME 1: ROTA, ALTERNATİF ÜCRETLİ/ÜCRETSİZ YOLLAR & CANLI NAVİGASYON */}
             {activeTab === 'route' && (
               <>
-                {/* NEREDEN → NEREYE GİRİŞ BLOĞU */}
                 <div className="space-y-2 relative">
                   <PlaceInput
                     key="place-from"
@@ -911,7 +1211,7 @@ export default function App() {
                     }
                     onGpsFallbackNeeded={(_s, reason) => {
                       setPickMode('from');
-                      showToast('warn', `${reason} Haritaya dokunarak kalkış noktasını seçebilirsiniz.`);
+                      showToast('warn', `${reason} Haritaya dokunarak kalkışı seçebilirsiniz.`);
                     }}
                   />
 
@@ -934,7 +1234,7 @@ export default function App() {
                         }
                         onGpsFallbackNeeded={(_s, reason) => {
                           setPickMode('to');
-                          showToast('warn', `${reason} Haritaya dokunarak varış noktasını seçebilirsiniz.`);
+                          showToast('warn', `${reason} Haritaya dokunarak varışı seçebilirsiniz.`);
                         }}
                       />
                     </div>
@@ -953,7 +1253,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* KAYITLI ROTALAR HIZLI ŞERİDİ (EV ↔ İŞ vb.) */}
+                {/* KAYITLI ROTALAR HIZLI ŞERİDİ */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   {savedRoutes.slice(0, 6).map((rt) => (
                     <button
@@ -992,13 +1292,7 @@ export default function App() {
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {activeVehicle.vehicleType === 'truck' ? (
-                      <Truck className="w-4 h-4 text-orange-400 shrink-0" />
-                    ) : activeVehicle.vehicleType === 'bus' ? (
-                      <Bus className="w-4 h-4 text-sky-400 shrink-0" />
-                    ) : (
-                      <Car className="w-4 h-4 text-emerald-400 shrink-0" />
-                    )}
+                    {renderActiveVehicleIcon()}
                     <select
                       value={activeVehicle.id}
                       onChange={(e) => handleSelectVehicle(e.target.value)}
@@ -1019,11 +1313,80 @@ export default function App() {
                     onClick={() => setActiveTab('garage')}
                     className="px-2 py-1 rounded-lg bg-emerald-600/15 text-emerald-400 text-[10px] font-black shrink-0 hover:bg-emerald-600 hover:text-white transition"
                   >
-                    Garajım
+                    Garaj / Bakım
                   </button>
                 </div>
 
-                {/* HIZLI AYARLAR (GİDİŞ-DÖNÜŞ · OTOPARK · TRAFİK · YOLCU) */}
+                {/* ALTERNATİF YOLLAR: ÜCRETLİ OTOYOL vs ÜCRETSİZ DEVLET YOLU */}
+                {alternativeCostCards.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-65 flex items-center justify-between">
+                      <span className="flex items-center gap-1">
+                        <Route className="w-3 h-3 text-emerald-400" /> Karayolu Alternatifleri (Ücretli / Ücretsiz)
+                      </span>
+                      {routesLoading && <span className="text-emerald-400">Güncelleniyor...</span>}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {alternativeCostCards.map((alt) => {
+                        const isSel = alt.id === selectedAltId && selectedModeId === 'car_highway';
+                        const fastestCost = alternativeCostCards[0]?.totalCost || alt.totalCost;
+                        const savings = fastestCost - alt.totalCost;
+                        return (
+                          <button
+                            key={alt.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedAltId(alt.id);
+                              setSelectedModeId('car_highway');
+                            }}
+                            className={`p-2.5 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
+                              isSel
+                                ? alt.effectivelyTollFree
+                                  ? 'bg-sky-500/15 border-sky-500 text-white'
+                                  : 'bg-emerald-500/15 border-emerald-500 text-white'
+                                : darkMode
+                                ? 'bg-slate-950/75 border-slate-800 hover:border-slate-600 text-slate-300'
+                                : 'bg-slate-50 border-slate-200 hover:border-slate-400 text-slate-800'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-black truncate">{alt.label}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                                    alt.effectivelyTollFree
+                                      ? 'bg-sky-500/20 text-sky-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                  }`}
+                                >
+                                  {alt.effectivelyTollFree ? '0 ₺ Gişe' : `${alt.tollAmt.toLocaleString('tr-TR')} ₺ Gişe`}
+                                </span>
+                              </div>
+                              <div className="text-[10px] opacity-70 mt-0.5 flex items-center gap-2">
+                                <span>{formatDistTr(alt.distanceKm * (isRoundTrip ? 2 : 1))}</span>
+                                <span>•</span>
+                                <span>{formatDurationTr(alt.durationMin * (isRoundTrip ? 2 : 1))}</span>
+                                {savings > 50 && (
+                                  <span className="text-emerald-400 font-black">
+                                    {savings.toLocaleString('tr-TR')} ₺ tasarruf!
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-sm font-black tabular-nums text-emerald-400">
+                                {alt.totalCost.toLocaleString('tr-TR')} ₺
+                              </div>
+                              <div className="text-[9px] opacity-65">Tahmini</div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* HIZLI AYARLAR */}
                 <div className="grid grid-cols-4 gap-1.5 text-[10px]">
                   <button
                     type="button"
@@ -1081,7 +1444,7 @@ export default function App() {
                   </select>
                 </div>
 
-                {/* ULAŞIM MODU SEÇİCİ */}
+                {/* DİĞER ULAŞIM MODLARI (FERİBOT, OTOBÜS, TREN, UÇAK, TAKSİ) */}
                 <div className="grid grid-cols-2 gap-1.5">
                   {calculationResult.options.map((opt) => {
                     const active = activeOption?.id === opt.id;
@@ -1090,7 +1453,7 @@ export default function App() {
                         key={opt.id}
                         type="button"
                         onClick={() => setSelectedModeId(opt.id)}
-                        className={`p-2.5 rounded-2xl border text-left transition ${
+                        className={`p-2 rounded-2xl border text-left transition ${
                           active
                             ? 'bg-emerald-600/15 border-emerald-500 text-white'
                             : darkMode
@@ -1110,7 +1473,7 @@ export default function App() {
                   })}
                 </div>
 
-                {/* ANA SONUÇ & CANLI NAVİGASYON KARTI */}
+                {/* YOLCULUK ÖNCESİ TAHMİN & CANLI NAVİGASYON BAŞLATMA KARTI */}
                 {activeOption && (
                   <div
                     className={`p-4 rounded-2xl border space-y-3 ${
@@ -1120,7 +1483,7 @@ export default function App() {
                     <div className="flex items-baseline justify-between gap-2">
                       <div>
                         <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
-                          {activeOption.title}
+                          Yolculuk Öncesi Tahmini Maliyet
                         </div>
                         <div className="text-2xl font-black tabular-nums mt-0.5">
                           {activeOption.totalCost.toLocaleString('tr-TR')} ₺
@@ -1136,18 +1499,18 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Yük / Lastik / Gişe Özet Rozetleri */}
                     <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
                       {activeOption.id === 'car_highway' && (
                         <>
                           <span className="px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center gap-1">
                             <Fuel className="w-3 h-3" /> Yakıt {calculationResult.fuelCost.toLocaleString('tr-TR')} ₺
                           </span>
-                          {calculationResult.totalTollCost > 0 && (
-                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-400">
-                              Gişe {calculationResult.totalTollCost.toLocaleString('tr-TR')} ₺
-                            </span>
-                          )}
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-400">
+                            Gişe {calculationResult.totalTollCost.toLocaleString('tr-TR')} ₺
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-sky-500/10 text-sky-400">
+                            Lastik+Bakım +{activeOption.ownershipCost.toLocaleString('tr-TR')} ₺
+                          </span>
                           {activeVehicle.cargoTons > 0 && (
                             <span className="px-2 py-0.5 rounded-lg bg-orange-500/15 text-orange-400 flex items-center gap-1">
                               <Weight className="w-3 h-3" /> {activeVehicle.cargoTons}t · {Math.round(activeOption.totalCost / activeVehicle.cargoTons).toLocaleString('tr-TR')} ₺/ton
@@ -1157,42 +1520,53 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* BİRİNCİL EYLEM: CANLI NAVİGASYONU BAŞLAT */}
                     <button
                       type="button"
                       onClick={startNavigation}
                       className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition"
                     >
                       <Navigation className="w-4 h-4" />
-                      Canlı Navigasyonu Başlat (Taksimetre)
+                      Canlı Navigasyonu Başlat (Gerçekleşen Maliyet)
                     </button>
 
-                    {/* İKİNCİL EYLEMLER: ANİMASYON / GIF + MALİYET FİŞİ */}
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <button
                         type="button"
                         onClick={() => setShowAnimModal(true)}
-                        className="py-2 rounded-xl bg-orange-600/15 hover:bg-orange-600 text-orange-400 hover:text-white border border-orange-500/30 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition"
+                        className="py-2 rounded-xl bg-orange-600/15 hover:bg-orange-600 text-orange-400 hover:text-white border border-orange-500/30 text-[10px] font-extrabold flex items-center justify-center gap-1 transition"
                       >
-                        <Film className="w-3.5 h-3.5" /> Animasyon / GIF
+                        <Film className="w-3.5 h-3.5" /> GIF
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setShowReceiptModal(true)}
-                        className={`py-2 rounded-xl border text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition ${
+                        className={`py-2 rounded-xl border text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${
                           darkMode
                             ? 'bg-slate-900 border-slate-700 hover:border-slate-500 text-slate-200'
-                            : 'bg-white border-slate-300 hover:border-slate-400 text-slate-800'
+                            : 'bg-white border-slate-300 text-slate-800'
                         }`}
                       >
-                        <Receipt className="w-3.5 h-3.5" /> Detay &amp; Fiş
+                        <Receipt className="w-3.5 h-3.5" /> Fiş
                       </button>
+
+                      <a
+                        href={googleMapsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`py-2 rounded-xl border text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${
+                          darkMode
+                            ? 'bg-slate-900 border-slate-700 hover:border-sky-500 text-sky-400'
+                            : 'bg-white border-slate-300 text-sky-700'
+                        }`}
+                      >
+                        <ExternalLink className="w-3 h-3" /> G.Maps
+                      </a>
                     </div>
                   </div>
                 )}
 
-                {/* HIZLI ROTA ANİMASYONU ÖNİZLEME KARTI */}
+                {/* HIZLI ROTA ANİMASYONU ÖNİZLEME */}
                 <RouteAnimationStudio
                   compact={true}
                   itinerary={itinerary}
@@ -1223,7 +1597,7 @@ export default function App() {
               />
             )}
 
-            {/* SEKME 3: GARAJIM (ARAÇ KAYDETME + KAMYON/OTOBÜS + YÜK + LASTİK) */}
+            {/* SEKME 3: GARAJIM + DRIVVO (BAKIM, LASTİK ESKİME PAYI, TAKVİM, HATIRLATMA) */}
             {activeTab === 'garage' && (
               <GaragePanel
                 vehicles={vehicles}
@@ -1257,7 +1631,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Akaryakıt & EV Düzenleme */}
                 <div
                   className={`p-3.5 rounded-2xl border space-y-2.5 ${
                     darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
@@ -1291,7 +1664,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* KGM Gişe Ücretleri (Aktif Aks Sınıfı) */}
                 <div
                   className={`p-3.5 rounded-2xl border space-y-2 ${
                     darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
@@ -1328,7 +1700,7 @@ export default function App() {
         </aside>
       )}
 
-      {/* 3. CANLI NAVİGASYON ÜST YÖNLENDİRME BANDI */}
+      {/* 3. CANLI NAVİGASYON ÜST ADIM ADIM YÖNLENDİRME BANDI */}
       {isNavigating && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-32px)] max-w-xl">
           <div className="rounded-2xl bg-slate-950/95 border border-emerald-500/40 text-white shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-xl">
@@ -1344,7 +1716,7 @@ export default function App() {
                     : 'Hedefe Yaklaşıldı'}
                 </span>
                 <span>•</span>
-                <span className="truncate">{activeOption?.shortLabel}</span>
+                <span className="truncate">{selectedRouteAlt?.label || activeOption?.shortLabel}</span>
               </div>
               <div className="text-sm font-black truncate mt-0.5">
                 {telemetry.currentStep?.title || 'Yola Çıkın'}
@@ -1378,7 +1750,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Gişe / Feribot Geçiş Toast'ı */}
           {checkpointToast && (
             <div className="mt-2 mx-auto w-fit px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-xl flex items-center gap-2">
               <ShieldCheck className="w-4 h-4" />
@@ -1389,15 +1760,17 @@ export default function App() {
         </div>
       )}
 
-      {/* 4. CANLI NAVİGASYON ALT TAKSİMETRE HUD'U (KM ARTTIKÇA MALİYET YAZAR) */}
+      {/* 4. CANLI NAVİGASYON ALT TAKSİMETRE HUD'U (TAHMİNİ vs GERÇEKLEŞEN + HIZ) */}
       {isNavigating && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-24px)] max-w-2xl">
           <div className="rounded-3xl bg-slate-950/95 border border-slate-800 text-white shadow-2xl p-4 space-y-3 backdrop-blur-xl">
-            {/* Üst Satır: Canlı Maliyet (₺) + Kat Edilen KM + Kalan Süre */}
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
-                  Canlı Yol Maliyeti (Taksimetre)
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                  <span>Gerçekleşen Maliyet</span>
+                  <span className="text-slate-400 font-bold">
+                    · Tahmin: {(activeOption?.totalCost || 0).toLocaleString('tr-TR')} ₺
+                  </span>
                 </div>
                 <div className="text-3xl font-black tabular-nums text-emerald-400 leading-tight">
                   {(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR', {
@@ -1408,7 +1781,13 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 text-right">
+              <div className="grid grid-cols-4 gap-2.5 text-right">
+                <div>
+                  <div className="text-[10px] text-slate-400 font-bold">Hız</div>
+                  <div className="text-sm font-black tabular-nums text-white">
+                    {liveSpeedKmh} <span className="text-[9px] font-normal">km/s</span>
+                  </div>
+                </div>
                 <div>
                   <div className="text-[10px] text-slate-400 font-bold">Gidilen</div>
                   <div className="text-sm font-black tabular-nums text-orange-400">
@@ -1430,7 +1809,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* İlerleme Çubuğu (Elle de kaydırılabilir) */}
             <input
               type="range"
               min="0"
@@ -1441,11 +1819,10 @@ export default function App() {
               className="w-full accent-orange-500 h-1.5"
             />
 
-            {/* Alt Kırılım & Sürüş Kontrolleri */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
                 <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
-                  Yakıt/Km:{' '}
+                  Yakıt:{' '}
                   <b className="text-emerald-400">
                     {Math.round(Number(telemetry.liveFuelOrMeterCost) || 0).toLocaleString('tr-TR')} ₺
                   </b>
@@ -1518,7 +1895,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowAnimModal(true)}
-                  title="Animasyon / GIF Dışa Aktar"
+                  title="Animasyon / GIF"
                   className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
                 >
                   <Film className="w-3.5 h-3.5" />
@@ -1529,7 +1906,70 @@ export default function App() {
         </div>
       )}
 
-      {/* 5. TAM ANİMASYON STÜDYOSU MODALI (GIF / MP4 / WEBM) */}
+      {/* 5. YOLCULUK SONU ÖZETİ (TAHMİNİ vs GERÇEKLEŞEN → DRIVVO DEFTERİNE KAYDET) */}
+      {tripSummaryModal && (
+        <div className="fixed inset-0 z-[1400] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-3xl border shadow-2xl p-5 space-y-4 ${panelBg}`}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-black text-sm text-emerald-400">
+                <CheckCircle2 className="w-5 h-5" /> Yolculuk Özeti (Tahmini vs Gerçekleşen)
+              </div>
+              <button
+                type="button"
+                onClick={() => setTripSummaryModal(null)}
+                className="p-1.5 rounded-xl bg-slate-800 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs opacity-80">
+              <b>{tripSummaryModal.from}</b> → <b>{tripSummaryModal.to}</b> ({activeVehicle.nickname})
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                <div className="text-[10px] opacity-65">Yolculuk Öncesi Tahmin</div>
+                <div className="text-xl font-black tabular-nums mt-0.5">
+                  {tripSummaryModal.plannedCost.toLocaleString('tr-TR')} ₺
+                </div>
+                <div className="text-[10px] opacity-65">{tripSummaryModal.plannedKm} km</div>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/40">
+                <div className="text-[10px] text-emerald-300 font-bold">Gerçekleşen Maliyet</div>
+                <div className="text-xl font-black tabular-nums text-emerald-400 mt-0.5">
+                  {tripSummaryModal.actualCost.toLocaleString('tr-TR')} ₺
+                </div>
+                <div className="text-[10px] text-emerald-300">{tripSummaryModal.drivenKm} km gidildi</div>
+              </div>
+            </div>
+
+            <div className="text-[11px] flex justify-between px-1 opacity-80">
+              <span>Gerçekleşen Yakıt: <b>{tripSummaryModal.fuelCost.toLocaleString('tr-TR')} ₺</b></span>
+              <span>Gişe / Bilet: <b>{tripSummaryModal.tollCost.toLocaleString('tr-TR')} ₺</b></span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setTripSummaryModal(null)}
+                className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Kapat
+              </button>
+              <button
+                type="button"
+                onClick={handleLogTripToDrivvo}
+                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
+              >
+                <Wrench className="w-3.5 h-3.5" /> Araç Defterine Kaydet
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. TAM ANİMASYON STÜDYOSU MODALI */}
       {showAnimModal && (
         <div className="fixed inset-0 z-[1400] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
           <div
@@ -1564,7 +2004,7 @@ export default function App() {
         </div>
       )}
 
-      {/* 6. DETAYLI MALİYET & TERMAL FİŞ MODALI */}
+      {/* 7. DETAYLI MALİYET & TERMAL FİŞ MODALI */}
       {showReceiptModal && activeOption && (
         <div className="fixed inset-0 z-[1400] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
           <div
@@ -1587,6 +2027,7 @@ export default function App() {
             <div className="space-y-1 text-[11px] border-b border-dashed border-slate-700 pb-3">
               <div><b>A:</b> {fromLabel}</div>
               <div><b>B:</b> {toLabel}</div>
+              <div><b>GÜZERGÂH:</b> {selectedRouteAlt?.label || 'Otoyol'}</div>
               <div><b>ARAÇ:</b> {activeVehicle.nickname}</div>
               <div><b>MOD:</b> {activeOption.title}</div>
               {(activeVehicle.cargoTons > 0 || activeVehicle.vehicleType !== 'car') && (

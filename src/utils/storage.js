@@ -1,13 +1,13 @@
 // ============================================================================
-// YOL PARASI — KALICI ARAÇ GARAJI & KAYITLI 10 GÜZERGÂH YÖNETİMİ (localStorage)
+// YOL PARASI — KALICI ARAÇ GARAJI, DRIVVO MASRAF/BAKIM/LASTİK & 10 GÜZERGÂH
 // ============================================================================
 import { VEHICLE_DATABASE, TIRE_CATALOG } from '../data/turkeyData';
 
 export const MAX_SAVED_ROUTES = 10;
 
 const STORAGE_KEYS = {
-  VEHICLES: 'yolparasi_garage_v2',
-  ACTIVE_VEHICLE: 'yolparasi_active_vehicle_v2',
+  VEHICLES: 'yolparasi_garage_v3',
+  ACTIVE_VEHICLE: 'yolparasi_active_vehicle_v3',
   ROUTES: 'yolparasi_saved_routes_v2'
 };
 
@@ -26,6 +26,244 @@ export const ROUTE_ICONS = [
   { id: 'star', label: 'Favori', color: 'yellow' }
 ];
 
+export const EXPENSE_CATEGORIES = [
+  { id: 'fuel', label: 'Yakıt / Şarj', color: 'emerald' },
+  { id: 'maintenance', label: 'Periyodik Bakım', color: 'sky' },
+  { id: 'tire', label: 'Lastik', color: 'amber' },
+  { id: 'insurance', label: 'Sigorta / Kasko', color: 'teal' },
+  { id: 'tax_inspect', label: 'MTV / Muayene', color: 'orange' },
+  { id: 'repair', label: 'Tamir / Parça', color: 'rose' },
+  { id: 'trip', label: 'Yol / Gişe / Otopark', color: 'slate' }
+];
+
+function daysFromTodayISO(deltaDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function buildDefaultDrivvoData(vehicleType, tireCount, tireUnitPrice, tireLifeKm) {
+  const today = daysFromTodayISO(0);
+  const startOdo =
+    vehicleType === 'truck'
+      ? 248000
+      : vehicleType === 'bus'
+      ? 312000
+      : vehicleType === 'moto'
+      ? 14200
+      : 86500;
+  const tireBuyKm = Math.max(0, startOdo - (vehicleType === 'moto' ? 4500 : 16200));
+  const tireBuyTotal = Math.round((Number(tireUnitPrice) || 4150) * (Number(tireCount) || 4));
+  const tireBuyDate = daysFromTodayISO(-310);
+
+  return {
+    odometerKm: startOdo,
+    tireInfo: {
+      purchaseDate: tireBuyDate,
+      purchaseKm: tireBuyKm,
+      purchaseTotal: tireBuyTotal,
+      lifeKm: Number(tireLifeKm) || (vehicleType === 'moto' ? 18000 : 45000),
+      maxYears: vehicleType === 'truck' || vehicleType === 'bus' ? 4 : 5
+    },
+    expenses: [
+      {
+        id: `exp_seed_1_${vehicleType}`,
+        date: daysFromTodayISO(-12),
+        category: 'fuel',
+        amount: vehicleType === 'truck' ? 18500 : vehicleType === 'moto' ? 680 : 2850,
+        odometerKm: startOdo - 480,
+        liters: vehicleType === 'truck' ? 215 : vehicleType === 'moto' ? 9 : 33,
+        note: 'Tam depo yakıt dolumu'
+      },
+      {
+        id: `exp_seed_2_${vehicleType}`,
+        date: daysFromTodayISO(-4),
+        category: 'fuel',
+        amount: vehicleType === 'truck' ? 16900 : vehicleType === 'moto' ? 620 : 2620,
+        odometerKm: startOdo,
+        liters: vehicleType === 'truck' ? 195 : vehicleType === 'moto' ? 8.2 : 30.2,
+        note: 'Güncel yakıt alımı'
+      },
+      {
+        id: `exp_seed_3_${vehicleType}`,
+        date: daysFromTodayISO(-45),
+        category: 'maintenance',
+        amount: vehicleType === 'truck' ? 38000 : vehicleType === 'moto' ? 2200 : 10800,
+        odometerKm: Math.max(0, startOdo - 3200),
+        liters: 0,
+        note: 'Yağ, filtre & periyodik bakım'
+      },
+      {
+        id: `exp_seed_4_${vehicleType}`,
+        date: tireBuyDate,
+        category: 'tire',
+        amount: tireBuyTotal,
+        odometerKm: tireBuyKm,
+        liters: 0,
+        note: `${tireCount} adet yeni lastik takımı`
+      }
+    ],
+    reminders: [
+      {
+        id: `rem_oil_${vehicleType}`,
+        title: 'Yağ & Filtre Bakımı',
+        dueDate: daysFromTodayISO(55),
+        dueKm: startOdo + (vehicleType === 'moto' ? 4000 : 12000),
+        done: false
+      },
+      {
+        id: `rem_tuv_${vehicleType}`,
+        title: 'TÜVTÜRK Muayene',
+        dueDate: daysFromTodayISO(18),
+        dueKm: null,
+        done: false
+      },
+      {
+        id: `rem_ins_${vehicleType}`,
+        title: 'Trafik Sigortası / Kasko',
+        dueDate: daysFromTodayISO(72),
+        dueKm: null,
+        done: false
+      }
+    ],
+    lastUpdated: today
+  };
+}
+
+export function normalizeVehicleRecord(v) {
+  const vType = v.vehicleType || (v.fuel?.includes('elektrik') ? 'ev' : 'car');
+  const tireCount =
+    Number(v.tireCount) || (vType === 'truck' ? 12 : vType === 'bus' ? 6 : vType === 'moto' ? 2 : 4);
+  const tireUnitPrice = Number(v.tireUnitPrice) || (vType === 'moto' ? 2450 : 4150);
+  const tireLifeKm = Number(v.tireLifeKm) || (vType === 'moto' ? 18000 : 45000);
+  const defaults = buildDefaultDrivvoData(vType, tireCount, tireUnitPrice, tireLifeKm);
+
+  return {
+    ...v,
+    vehicleType: vType,
+    tireCount,
+    tireUnitPrice,
+    tireLifeKm,
+    odometerKm: Number.isFinite(Number(v.odometerKm)) ? Number(v.odometerKm) : defaults.odometerKm,
+    tireInfo: {
+      ...defaults.tireInfo,
+      ...(v.tireInfo || {})
+    },
+    expenses: Array.isArray(v.expenses) ? v.expenses : defaults.expenses,
+    reminders: Array.isArray(v.reminders) ? v.reminders : defaults.reminders
+  };
+}
+
+export function computeVehicleTireAging(vehicle) {
+  const v = normalizeVehicleRecord(vehicle);
+  const ti = v.tireInfo;
+  const usedKm = Math.max(0, (Number(v.odometerKm) || 0) - (Number(ti.purchaseKm) || 0));
+  const lifeKm = Math.max(3000, Number(ti.lifeKm) || 45000);
+  const kmWearPct = Math.min(100, (usedKm / lifeKm) * 100);
+
+  const buyTime = new Date(ti.purchaseDate || daysFromTodayISO(-180)).getTime();
+  const ageDays = Math.max(0, Math.round((Date.now() - (Number.isFinite(buyTime) ? buyTime : Date.now())) / 86400000));
+  const maxYears = Math.max(1, Number(ti.maxYears) || 5);
+  const ageYears = Number((ageDays / 365.25).toFixed(1));
+  const ageWearPct = Math.min(100, (ageYears / maxYears) * 100);
+
+  // Lastik eskime payı: KM aşınması ve kauçuk yaşlanmasının baskın olanı
+  const effectiveWearPct = Number(Math.min(100, Math.max(kmWearPct, ageWearPct)).toFixed(1));
+  const purchaseTotal = Math.max(0, Number(ti.purchaseTotal) || v.tireCount * v.tireUnitPrice);
+  const depreciatedAmount = Math.round((purchaseTotal * effectiveWearPct) / 100);
+  const remainingValue = Math.max(0, purchaseTotal - depreciatedAmount);
+  const remainingKm = Math.max(0, Math.round(lifeKm - usedKm));
+  const costPerKm = Number((purchaseTotal / lifeKm).toFixed(2));
+  const monthlyDepreciation = Math.round(purchaseTotal / (maxYears * 12));
+
+  return {
+    usedKm,
+    remainingKm,
+    lifeKm,
+    kmWearPct: Number(kmWearPct.toFixed(1)),
+    ageDays,
+    ageYears,
+    maxYears,
+    ageWearPct: Number(ageWearPct.toFixed(1)),
+    effectiveWearPct,
+    purchaseTotal,
+    depreciatedAmount,
+    remainingValue,
+    costPerKm,
+    monthlyDepreciation
+  };
+}
+
+export function computeVehicleDrivvoAnalytics(vehicle) {
+  const v = normalizeVehicleRecord(vehicle);
+  const expenses = [...(v.expenses || [])].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const totalSpent = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const byCategory = {};
+  EXPENSE_CATEGORIES.forEach((c) => {
+    byCategory[c.id] = 0;
+  });
+  expenses.forEach((e) => {
+    const key = byCategory[e.category] !== undefined ? e.category : 'trip';
+    byCategory[key] += Number(e.amount) || 0;
+  });
+
+  // Gerçek yakıt analizi (en az 2 yakıt kaydı varsa km farkından gerçek L/100km ve ₺/km hesapla)
+  const fuelLogs = expenses
+    .filter((e) => e.category === 'fuel' && Number(e.odometerKm) > 0 && Number(e.liters) > 0)
+    .sort((a, b) => Number(a.odometerKm) - Number(b.odometerKm));
+
+  let realLPer100 = null;
+  let realFuelCostPerKm = null;
+  let fuelSpanKm = 0;
+  if (fuelLogs.length >= 2) {
+    const first = fuelLogs[0];
+    const last = fuelLogs[fuelLogs.length - 1];
+    fuelSpanKm = Math.max(0, Number(last.odometerKm) - Number(first.odometerKm));
+    if (fuelSpanKm >= 30) {
+      const litersAfterFirst = fuelLogs.slice(1).reduce((s, x) => s + (Number(x.liters) || 0), 0);
+      const costAfterFirst = fuelLogs.slice(1).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      realLPer100 = Number(((litersAfterFirst / fuelSpanKm) * 100).toFixed(2));
+      realFuelCostPerKm = Number((costAfterFirst / fuelSpanKm).toFixed(2));
+    }
+  }
+
+  // Bakım + masraf km başı tahmin
+  const tireAging = computeVehicleTireAging(v);
+  const maintPerKm = Number(((Number(v.maintenanceCost) || 11000) / Math.max(3000, Number(v.maintenanceIntervalKm) || 15000)).toFixed(2));
+
+  // Yaklaşan / geciken hatırlatmalar
+  const nowMs = Date.now();
+  const reminders = (v.reminders || []).map((r) => {
+    const dueMs = r.dueDate ? new Date(r.dueDate).getTime() : null;
+    const daysLeft = dueMs ? Math.ceil((dueMs - nowMs) / 86400000) : null;
+    const kmLeft = r.dueKm ? Math.round(Number(r.dueKm) - Number(v.odometerKm || 0)) : null;
+    const urgent =
+      !r.done &&
+      ((daysLeft !== null && daysLeft <= 30) || (kmLeft !== null && kmLeft <= 1500));
+    const overdue =
+      !r.done &&
+      ((daysLeft !== null && daysLeft < 0) || (kmLeft !== null && kmLeft < 0));
+    return { ...r, daysLeft, kmLeft, urgent, overdue };
+  });
+
+  const urgentReminderCount = reminders.filter((r) => r.urgent || r.overdue).length;
+
+  return {
+    totalSpent,
+    byCategory,
+    fuelLogs,
+    realLPer100,
+    realFuelCostPerKm,
+    fuelSpanKm,
+    tireAging,
+    maintPerKm,
+    totalRealPerKm: Number(((realFuelCostPerKm || 0) + tireAging.costPerKm + maintPerKm).toFixed(2)),
+    reminders,
+    urgentReminderCount
+  };
+}
+
 export function createVehicleFromCatalog(brand, model, yearGroup, engineId, nickname = '') {
   const bObj = VEHICLE_DATABASE[brand] || VEHICLE_DATABASE['Fiat'];
   const actualBrand = VEHICLE_DATABASE[brand] ? brand : 'Fiat';
@@ -35,12 +273,26 @@ export function createVehicleFromCatalog(brand, model, yearGroup, engineId, nick
   const engList = mObj[actualYear] || [];
   const eng = engList.find((e) => e.id === engineId) || engList[0];
 
-  const vType = eng?.vehicleType || 'car';
+  const vType =
+    eng?.vehicleType || (eng?.fuel?.includes('elektrik') ? 'ev' : 'car');
   const defaultTire =
     TIRE_CATALOG.find((t) => t.size === eng?.tireSize) ||
-    (vType === 'truck' ? TIRE_CATALOG[5] : vType === 'bus' ? TIRE_CATALOG[7] : TIRE_CATALOG[1]);
+    (vType === 'truck'
+      ? TIRE_CATALOG.find((t) => t.category === 'truck')
+      : vType === 'bus'
+      ? TIRE_CATALOG.find((t) => t.category === 'bus')
+      : vType === 'moto'
+      ? TIRE_CATALOG.find((t) => t.category === 'moto')
+      : vType === 'van'
+      ? TIRE_CATALOG.find((t) => t.category === 'van')
+      : TIRE_CATALOG.find((t) => t.size === '205/55 R16')) ||
+    TIRE_CATALOG[0];
 
-  return {
+  const tireCount = eng?.tireCount ?? defaultTire.count ?? 4;
+  const tireUnitPrice = eng?.tireUnitPrice ?? defaultTire.unitPrice ?? 4150;
+  const tireLifeKm = eng?.tireLifeKm ?? defaultTire.lifeKm ?? 45000;
+
+  return normalizeVehicleRecord({
     id: `veh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     nickname: nickname.trim() || `${actualBrand} ${actualModel}`,
     brand: actualBrand,
@@ -52,20 +304,20 @@ export function createVehicleFromCatalog(brand, model, yearGroup, engineId, nick
     fuel: eng.fuel,
     cityCons: eng.city,
     highwayCons: eng.highway,
-    axleClass: eng.axleClass || 1,
+    axleClass: eng.axleClass || (vType === 'moto' ? 6 : 1),
     batteryKwh: eng.batteryKwh || 60,
-    maxPayloadTons: eng.maxPayloadTons ?? (vType === 'truck' ? 26 : vType === 'bus' ? 5 : 1),
+    maxPayloadTons: eng.maxPayloadTons ?? (vType === 'truck' ? 26 : vType === 'bus' ? 5 : vType === 'van' ? 1.5 : vType === 'moto' ? 0.2 : 1),
     cargoTons: eng.defaultPayloadTons ?? 0,
     extraLPerTon: eng.extraLPerTon ?? (eng.fuel === 'elektrik_dc' ? 2.4 : vType === 'truck' ? 0.42 : vType === 'bus' ? 0.55 : 0.6),
-    tireCount: eng.tireCount ?? defaultTire.count ?? 4,
+    tireCount,
     tireSize: eng.tireSize || defaultTire.size,
-    tireUnitPrice: eng.tireUnitPrice ?? defaultTire.unitPrice,
-    tireLifeKm: eng.tireLifeKm ?? defaultTire.lifeKm,
-    marketPrice: eng.marketPrice ?? (vType === 'truck' ? 6800000 : vType === 'bus' ? 14500000 : 1450000),
-    maintenanceCost: eng.maintenanceCost ?? (vType === 'truck' ? 42000 : vType === 'bus' ? 48000 : 11500),
-    maintenanceIntervalKm: eng.maintenanceIntervalKm ?? (vType === 'truck' ? 60000 : vType === 'bus' ? 40000 : 15000),
-    annualKm: vType === 'truck' ? 110000 : vType === 'bus' ? 130000 : 18000
-  };
+    tireUnitPrice,
+    tireLifeKm,
+    marketPrice: eng.marketPrice ?? (vType === 'truck' ? 6800000 : vType === 'bus' ? 14500000 : vType === 'moto' ? 195000 : 1450000),
+    maintenanceCost: eng.maintenanceCost ?? (vType === 'truck' ? 42000 : vType === 'bus' ? 48000 : vType === 'moto' ? 2400 : 11500),
+    maintenanceIntervalKm: eng.maintenanceIntervalKm ?? (vType === 'truck' ? 60000 : vType === 'bus' ? 40000 : vType === 'moto' ? 5000 : 15000),
+    annualKm: vType === 'truck' ? 110000 : vType === 'bus' ? 130000 : vType === 'moto' ? 9000 : 18000
+  });
 }
 
 export const DEFAULT_SAVED_VEHICLES = [
@@ -74,12 +326,16 @@ export const DEFAULT_SAVED_VEHICLES = [
     id: 'veh_default_egea'
   },
   {
-    ...createVehicleFromCatalog('Ford Trucks (Kamyon/TIR)', 'F-MAX 500 Çekici (TIR)', '2019–2026', 'ford_fmax_500', 'Şirket TIR (F-MAX 500)'),
-    id: 'veh_default_fmax'
+    ...createVehicleFromCatalog('Ford', 'Fiesta', '2009–2017 (Mk7 / Mk7.5)', 'fiesta_mk7_14_tdci', 'Ford Fiesta 1.4 TDCi'),
+    id: 'veh_default_fiesta'
   },
   {
-    ...createVehicleFromCatalog('Mercedes-Benz Otobüs', 'Travego 16 SHD / Tourismo 16', '2018–2026 (Euro 6)', 'mb_travego_16shd', 'Turizm Otobüsü (Travego 16)'),
-    id: 'veh_default_travego'
+    ...createVehicleFromCatalog('Togg (Elektrikli EV)', 'T10X / T10F', '2023–2026 (EV)', 'ev_togg_t10x_v2', 'Togg T10X V2 (Elektrikli)'),
+    id: 'veh_default_togg'
+  },
+  {
+    ...createVehicleFromCatalog('Ford Trucks (Kamyon/TIR)', 'F-MAX 500 Çekici (TIR)', '2019–2026', 'ford_fmax_500', 'Şirket TIR (F-MAX 500)'),
+    id: 'veh_default_fmax'
   }
 ];
 
@@ -134,10 +390,7 @@ export function loadSavedVehicles() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((v) => ({
-          ...v,
-          tireCount: Number(v.tireCount) || (v.vehicleType === 'truck' ? 12 : v.vehicleType === 'bus' ? 6 : 4)
-        }));
+        return parsed.map(normalizeVehicleRecord);
       }
     }
   } catch {

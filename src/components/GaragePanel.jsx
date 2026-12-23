@@ -3,21 +3,54 @@ import {
   Car,
   Truck,
   Bus,
+  Zap,
+  Bike,
   Plus,
   Trash2,
   CheckCircle2,
   Weight,
   Disc,
   Fuel,
-  Save
+  Save,
+  Search,
+  Globe,
+  Loader2,
+  Wrench,
+  ExternalLink,
+  Bell
 } from 'lucide-react';
 import {
   VEHICLE_DATABASE,
   VEHICLE_BRAND_CATEGORIES,
-  TIRE_CATALOG
+  TIRE_CATALOG,
+  getAllVehicleCatalogEntries
 } from '../data/turkeyData';
-import { createVehicleFromCatalog } from '../utils/storage';
+import {
+  createVehicleFromCatalog,
+  normalizeVehicleRecord,
+  computeVehicleDrivvoAnalytics
+} from '../utils/storage';
 import { computeVehicleTireAndOwnership } from '../utils/routeCalculator';
+import VehicleDrivvoPanel from './VehicleDrivvoPanel';
+
+const ALL_CATALOG = getAllVehicleCatalogEntries();
+
+function getBrandsForCategory(catId) {
+  const all = Object.keys(VEHICLE_DATABASE);
+  if (catId === 'ev') return VEHICLE_BRAND_CATEGORIES.ev.filter((b) => VEHICLE_DATABASE[b]);
+  if (catId === 'van') return VEHICLE_BRAND_CATEGORIES.van.filter((b) => VEHICLE_DATABASE[b]);
+  if (catId === 'moto') return VEHICLE_BRAND_CATEGORIES.moto.filter((b) => VEHICLE_DATABASE[b]);
+  if (catId === 'truck') return VEHICLE_BRAND_CATEGORIES.truck.filter((b) => VEHICLE_DATABASE[b]);
+  if (catId === 'bus') return VEHICLE_BRAND_CATEGORIES.bus.filter((b) => VEHICLE_DATABASE[b]);
+  const nonCar = new Set([
+    ...VEHICLE_BRAND_CATEGORIES.ev,
+    ...VEHICLE_BRAND_CATEGORIES.van,
+    ...VEHICLE_BRAND_CATEGORIES.moto,
+    ...VEHICLE_BRAND_CATEGORIES.truck,
+    ...VEHICLE_BRAND_CATEGORIES.bus
+  ]);
+  return all.filter((b) => !nonCar.has(b));
+}
 
 export default function GaragePanel({
   vehicles,
@@ -29,56 +62,68 @@ export default function GaragePanel({
   onUpdateActiveVehicle,
   onDeleteVehicle
 }) {
+  const [garageMode, setGarageMode] = useState('vehicles'); // 'vehicles' | 'drivvo'
   const [showAddForm, setShowAddForm] = useState(false);
-  const [catFilter, setCatFilter] = useState('car'); // 'car' | 'truck' | 'bus'
-  const [brand, setBrand] = useState('Fiat');
-  const [model, setModel] = useState('Egea Sedan');
-  const [yearGroup, setYearGroup] = useState('2020–2026 (Makyajlı)');
-  const [engineId, setEngineId] = useState('egea_13_mjet');
+  const [addMode, setAddMode] = useState('catalog'); // 'catalog' | 'manual'
+
+  // Katalog arama & seçim state
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('car'); // 'car' | 'ev' | 'van' | 'moto' | 'truck' | 'bus'
+  const [brand, setBrand] = useState('Ford');
+  const [model, setModel] = useState('Fiesta');
+  const [yearGroup, setYearGroup] = useState('2009–2017 (Mk7 / Mk7.5)');
+  const [engineId, setEngineId] = useState('fiesta_mk7_14_tdci');
   const [nickname, setNickname] = useState('');
   const [customAxle, setCustomAxle] = useState(1);
   const [customTireSize, setCustomTireSize] = useState('205/55 R16');
   const [customTireCount, setCustomTireCount] = useState(4);
   const [customCargoTons, setCustomCargoTons] = useState(0);
+
+  // Manuel Araç Ekleme + Google/Web Yakıt Tüketimi Arama State
+  const [manBrand, setManBrand] = useState('');
+  const [manModel, setManModel] = useState('');
+  const [manYear, setManYear] = useState('2020');
+  const [manEngine, setManEngine] = useState('');
+  const [manCategory, setManCategory] = useState('car');
+  const [manFuel, setManFuel] = useState('benzin');
+  const [manCityCons, setManCityCons] = useState('7.2');
+  const [manHwyCons, setManHwyCons] = useState('5.1');
+  const [manAxle, setManAxle] = useState(1);
+  const [manTireCount, setManTireCount] = useState(4);
+  const [manLookupBusy, setManLookupBusy] = useState(false);
+  const [manLookupInfo, setManLookupInfo] = useState(null);
+
   const [notice, setNotice] = useState('');
 
-  const availableBrands = useMemo(() => {
-    const all = Object.keys(VEHICLE_DATABASE);
-    if (catFilter === 'truck') return VEHICLE_BRAND_CATEGORIES.truck;
-    if (catFilter === 'bus') return VEHICLE_BRAND_CATEGORIES.bus;
-    return all.filter(
-      (b) =>
-        !VEHICLE_BRAND_CATEGORIES.truck.includes(b) &&
-        !VEHICLE_BRAND_CATEGORIES.bus.includes(b)
-    );
-  }, [catFilter]);
+  const availableBrands = useMemo(() => getBrandsForCategory(catFilter), [catFilter]);
+
+  const searchHits = useMemo(() => {
+    const q = catalogSearch.trim().toLocaleLowerCase('tr-TR');
+    if (q.length < 2) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return ALL_CATALOG.filter((e) => tokens.every((t) => e.searchText.includes(t))).slice(0, 8);
+  }, [catalogSearch]);
 
   const applyCatalogDefaults = (b, m, y, eId) => {
-    const eng = VEHICLE_DATABASE[b]?.[m]?.[y]?.find((x) => x.id === eId) || VEHICLE_DATABASE[b]?.[m]?.[y]?.[0];
+    const eng =
+      VEHICLE_DATABASE[b]?.[m]?.[y]?.find((x) => x.id === eId) ||
+      VEHICLE_DATABASE[b]?.[m]?.[y]?.[0];
     if (!eng) return;
-    setCustomAxle(eng.axleClass || 1);
-    const vType = eng.vehicleType || 'car';
+    setCustomAxle(eng.axleClass || (eng.vehicleType === 'moto' ? 6 : 1));
+    const vType = eng.vehicleType || (eng.fuel?.includes('elektrik') ? 'ev' : 'car');
     const tirePreset =
       TIRE_CATALOG.find((t) => t.size === eng.tireSize) ||
-      (vType === 'truck' ? TIRE_CATALOG[5] : vType === 'bus' ? TIRE_CATALOG[7] : TIRE_CATALOG[1]);
-    setCustomTireSize(eng.tireSize || tirePreset.size);
-    setCustomTireCount(eng.tireCount ?? tirePreset.count ?? 4);
+      TIRE_CATALOG.find((t) => t.category === vType) ||
+      TIRE_CATALOG.find((t) => t.size === '205/55 R16');
+    setCustomTireSize(eng.tireSize || tirePreset?.size || '205/55 R16');
+    setCustomTireCount(eng.tireCount ?? tirePreset?.count ?? (vType === 'moto' ? 2 : 4));
     setCustomCargoTons(eng.defaultPayloadTons ?? 0);
   };
 
   const handleCategoryChange = (nextCat) => {
     setCatFilter(nextCat);
-    const all = Object.keys(VEHICLE_DATABASE);
-    const brands =
-      nextCat === 'truck'
-        ? VEHICLE_BRAND_CATEGORIES.truck
-        : nextCat === 'bus'
-        ? VEHICLE_BRAND_CATEGORIES.bus
-        : all.filter(
-            (b) =>
-              !VEHICLE_BRAND_CATEGORIES.truck.includes(b) &&
-              !VEHICLE_BRAND_CATEGORIES.bus.includes(b)
-          );
+    const brands = getBrandsForCategory(nextCat);
+    if (!brands.length) return;
     const b = brands[0];
     const m = Object.keys(VEHICLE_DATABASE[b])[0];
     const y = Object.keys(VEHICLE_DATABASE[b][m])[0];
@@ -90,11 +135,21 @@ export default function GaragePanel({
     applyCatalogDefaults(b, m, y, eId);
   };
 
-  const handleSaveNewVehicle = (e) => {
+  const handlePickSearchHit = (hit) => {
+    setBrand(hit.brand);
+    setModel(hit.model);
+    setYearGroup(hit.yearGroup);
+    setEngineId(hit.engine.id);
+    applyCatalogDefaults(hit.brand, hit.model, hit.yearGroup, hit.engine.id);
+    setCatalogSearch('');
+    setNotice(`Seçildi: ${hit.brand} ${hit.model} (${hit.engine.name})`);
+  };
+
+  const handleSaveCatalogVehicle = (e) => {
     e.preventDefault();
     const base = createVehicleFromCatalog(brand, model, yearGroup, engineId, nickname);
     const tirePreset = TIRE_CATALOG.find((t) => t.size === customTireSize);
-    const finalVeh = {
+    const finalVeh = normalizeVehicleRecord({
       ...base,
       axleClass: Number(customAxle) || base.axleClass,
       tireSize: customTireSize || base.tireSize,
@@ -102,15 +157,117 @@ export default function GaragePanel({
       tireUnitPrice: tirePreset ? tirePreset.unitPrice : base.tireUnitPrice,
       tireLifeKm: tirePreset ? tirePreset.lifeKm : base.tireLifeKm,
       cargoTons: Math.max(0, Number(customCargoTons) || 0)
-    };
+    });
     onAddVehicle(finalVeh);
     setNickname('');
     setShowAddForm(false);
     setNotice(`"${finalVeh.nickname}" garajınıza kaydedildi ve aktif seçildi.`);
   };
 
+  // GOOGLE / WEB'DEN MANUEL ARAÇ YAKIT TÜKETİMİ ÇEKME
+  const handleLookupManualFuel = async () => {
+    const q = `${manBrand} ${manModel} ${manYear} ${manEngine}`.trim();
+    if (q.length < 2) {
+      setManLookupInfo({ ok: false, text: 'Önce en azından Marka ve Model yazın (örn. Ford Fiesta 1.4 TDCi).' });
+      return;
+    }
+    setManLookupBusy(true);
+    setManLookupInfo(null);
+    try {
+      const qs = new URLSearchParams({ q, category: manCategory, fuel: manFuel });
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 7000);
+      const res = await fetch(`/api/vehicle/lookup?${qs.toString()}`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok) {
+          setManCityCons(String(data.cityCons));
+          setManHwyCons(String(data.highwayCons));
+          if (data.fuel) setManFuel(data.fuel);
+          if (data.category) setManCategory(data.category);
+          if (data.axleClass) setManAxle(data.axleClass);
+          if (data.tireCount) setManTireCount(data.tireCount);
+          setManLookupInfo({
+            ok: true,
+            text: `${data.source}: Şehir içi ${data.cityCons} / Uzun yol ${data.highwayCons} ${
+              data.fuel?.includes('elektrik') ? 'kWh/100km' : 'L/100km'
+            }`,
+            googleUrl: data.googleSearchUrl
+          });
+          setManLookupBusy(false);
+          return;
+        }
+      }
+    } catch {
+      // İstemci tarafı akıllı yedek tahmin
+    }
+
+    // Sunucuya ulaşılamazsa yerel akıllı motor hacmi/kategori hesabı
+    const lower = q.toLowerCase();
+    const isEv = manCategory === 'ev' || manFuel === 'elektrik_dc' || /ev|elektrik|tesla|togg|byd/i.test(lower);
+    const isMoto = manCategory === 'moto' || /cc|pcx|nmax|scooter|moto/i.test(lower);
+    const isDiesel = !isEv && (manFuel === 'motorin' || /tdci|tdi|dci|cdti|crdi|dizel|multijet/i.test(lower));
+    const isLpg = !isEv && (manFuel === 'lpg' || /lpg/i.test(lower));
+    const cVal = isEv ? 15.8 : isMoto ? 2.8 : isDiesel ? 5.4 : isLpg ? 9.4 : 7.4;
+    const hVal = isEv ? 18.4 : isMoto ? 2.4 : isDiesel ? 4.0 : isLpg ? 6.4 : 5.2;
+    setManCityCons(String(cVal));
+    setManHwyCons(String(hVal));
+    if (isEv) setManFuel('elektrik_dc');
+    else if (isDiesel) setManFuel('motorin');
+    else if (isLpg) setManFuel('lpg');
+    setManLookupInfo({
+      ok: true,
+      text: `Yakıt tahmini dolduruldu: Şehir içi ${cVal} / Uzun yol ${hVal} ${isEv ? 'kWh/100km' : 'L/100km'}`,
+      googleUrl: `https://www.google.com/search?q=${encodeURIComponent(`${q} yakıt tüketimi lt 100 km`)}`
+    });
+    setManLookupBusy(false);
+  };
+
+  const handleSaveManualVehicle = (e) => {
+    e.preventDefault();
+    const bName = manBrand.trim() || 'Özel Araç';
+    const mName = manModel.trim() || 'Model';
+    const vType = manCategory;
+    const tirePreset =
+      TIRE_CATALOG.find((t) => t.category === vType) ||
+      TIRE_CATALOG.find((t) => t.size === '205/55 R16');
+    const finalVeh = normalizeVehicleRecord({
+      id: `veh_man_${Date.now()}`,
+      nickname: nickname.trim() || `${bName} ${mName} (${manYear})`,
+      brand: bName,
+      model: mName,
+      yearGroup: manYear || '2020',
+      engineId: 'manual_custom',
+      engineName: manEngine.trim() || `${manFuel.toUpperCase()} Manuel`,
+      vehicleType: vType,
+      fuel: manFuel,
+      cityCons: Math.max(1, Number(manCityCons) || 7.0),
+      highwayCons: Math.max(1, Number(manHwyCons) || 5.2),
+      axleClass: Number(manAxle) || (vType === 'moto' ? 6 : 1),
+      maxPayloadTons: vType === 'truck' ? 26 : vType === 'bus' ? 5 : vType === 'van' ? 2 : vType === 'moto' ? 0.2 : 1,
+      cargoTons: 0,
+      extraLPerTon: vType === 'truck' ? 0.42 : vType === 'bus' ? 0.55 : 0.65,
+      tireCount: Number(manTireCount) || (vType === 'moto' ? 2 : 4),
+      tireSize: tirePreset?.size || '205/55 R16',
+      tireUnitPrice: tirePreset?.unitPrice || 4150,
+      tireLifeKm: tirePreset?.lifeKm || 45000
+    });
+    onAddVehicle(finalVeh);
+    setNickname('');
+    setManBrand('');
+    setManModel('');
+    setManEngine('');
+    setShowAddForm(false);
+    setNotice(`Manuel araç "${finalVeh.nickname}" garajınıza kaydedildi.`);
+  };
+
   const activeOwnership = useMemo(
     () => computeVehicleTireAndOwnership(activeVehicle),
+    [activeVehicle]
+  );
+  const activeDrivvo = useMemo(
+    () => computeVehicleDrivvoAnalytics(activeVehicle),
     [activeVehicle]
   );
 
@@ -121,25 +278,72 @@ export default function GaragePanel({
   const getVehicleIcon = (type) => {
     if (type === 'truck') return <Truck className="w-4 h-4 text-orange-400" />;
     if (type === 'bus') return <Bus className="w-4 h-4 text-sky-400" />;
+    if (type === 'ev') return <Zap className="w-4 h-4 text-emerald-400" />;
+    if (type === 'moto') return <Bike className="w-4 h-4 text-amber-400" />;
+    if (type === 'van') return <Truck className="w-4 h-4 text-teal-400" />;
     return <Car className="w-4 h-4 text-emerald-400" />;
   };
 
+  const inputCls = darkMode
+    ? 'bg-slate-900 border-slate-700 text-white'
+    : 'bg-white border-slate-300 text-slate-900';
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="space-y-3.5">
+      {/* Üst Başlık & Araç Ekle */}
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-black">Garajım (Kayıtlı Araçlar)</h2>
-          <p className="text-[11px] opacity-65">Otomobil, Kamyon/TIR ve Otobüslerinizi kaydedin</p>
+          <h2 className="text-sm font-black">Garajım &amp; Araç Defteri</h2>
+          <p className="text-[11px] opacity-65">2006–2026 araçlar, manuel ekleme &amp; Drivvo analizi</p>
         </div>
         <button
           type="button"
           onClick={() => {
             setShowAddForm((v) => !v);
+            setGarageMode('vehicles');
             setNotice('');
           }}
-          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1 transition"
+          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1 shrink-0 transition"
         >
-          <Plus className="w-3.5 h-3.5" /> {showAddForm ? 'Kapat' : 'Araç Kaydet'}
+          <Plus className="w-3.5 h-3.5" /> {showAddForm ? 'Kapat' : 'Araç Ekle'}
+        </button>
+      </div>
+
+      {/* Üst Alt-Görünüm Geçişi: Araçlarım vs Seçili Aracın Masraf/Bakım/Lastik/Takvim (Drivvo) */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => setGarageMode('vehicles')}
+          className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+            garageMode === 'vehicles'
+              ? 'bg-emerald-600 border-emerald-500 text-white'
+              : darkMode
+              ? 'bg-slate-950 border-slate-800 text-slate-300'
+              : 'bg-slate-100 border-slate-200 text-slate-700'
+          }`}
+        >
+          <Car className="w-3.5 h-3.5" /> Araçlarım ({vehicles.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setGarageMode('drivvo');
+            setShowAddForm(false);
+          }}
+          className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+            garageMode === 'drivvo'
+              ? 'bg-sky-600 border-sky-500 text-white'
+              : darkMode
+              ? 'bg-slate-950 border-slate-800 text-slate-300'
+              : 'bg-slate-100 border-slate-200 text-slate-700'
+          }`}
+        >
+          <Wrench className="w-3.5 h-3.5" /> Bakım &amp; Masraf
+          {activeDrivvo.urgentReminderCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black">
+              {activeDrivvo.urgentReminderCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -149,341 +353,602 @@ export default function GaragePanel({
         </div>
       )}
 
-      {/* YENİ ARAÇ KAYDETME FORMU */}
-      {showAddForm && (
-        <form
-          onSubmit={handleSaveNewVehicle}
-          className={`p-3.5 rounded-2xl border space-y-3 ${
-            darkMode ? 'bg-slate-950/85 border-slate-700' : 'bg-slate-50 border-slate-300'
-          }`}
-        >
-          <div className="text-xs font-black text-emerald-400">Yeni Araç Ekle ve Kaydet</div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            {[
-              { id: 'car', label: 'Otomobil', icon: Car },
-              { id: 'truck', label: 'Kamyon/TIR', icon: Truck },
-              { id: 'bus', label: 'Otobüs', icon: Bus }
-            ].map((c) => {
-              const Icon = c.icon;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => handleCategoryChange(c.id)}
-                  className={`py-2 px-2 rounded-xl border text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${
-                    catFilter === c.id
-                      ? 'bg-emerald-600 border-emerald-500 text-white'
-                      : darkMode
-                      ? 'bg-slate-900 border-slate-800 text-slate-300'
-                      : 'bg-white border-slate-200 text-slate-700'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" /> {c.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <input
-            type="text"
-            value={nickname}
-            onChange={(e) => setNickname(e.target.value)}
-            maxLength={36}
-            placeholder="Araç takma adı (örn. Şahsi Egea, Şirket F-MAX)"
-            className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border outline-none ${
-              darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-            }`}
-          />
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Marka</label>
-              <select
-                value={brand}
-                onChange={(e) => {
-                  const b = e.target.value;
-                  const m = Object.keys(VEHICLE_DATABASE[b])[0];
-                  const y = Object.keys(VEHICLE_DATABASE[b][m])[0];
-                  const eId = VEHICLE_DATABASE[b][m][y][0].id;
-                  setBrand(b);
-                  setModel(m);
-                  setYearGroup(y);
-                  setEngineId(eId);
-                  applyCatalogDefaults(b, m, y, eId);
-                }}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                {availableBrands.map((b) => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Model</label>
-              <select
-                value={model}
-                onChange={(e) => {
-                  const m = e.target.value;
-                  const y = Object.keys(VEHICLE_DATABASE[brand][m])[0];
-                  const eId = VEHICLE_DATABASE[brand][m][y][0].id;
-                  setModel(m);
-                  setYearGroup(y);
-                  setEngineId(eId);
-                  applyCatalogDefaults(brand, m, y, eId);
-                }}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                {modelsForBrand.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Yıl</label>
-              <select
-                value={yearGroup}
-                onChange={(e) => {
-                  const y = e.target.value;
-                  const eId = VEHICLE_DATABASE[brand][model][y][0].id;
-                  setYearGroup(y);
-                  setEngineId(eId);
-                  applyCatalogDefaults(brand, model, y, eId);
-                }}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                {yearsForModel.map((y) => (
-                  <option key={y} value={y}>{y}</option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Motor</label>
-              <select
-                value={engineId}
-                onChange={(e) => {
-                  setEngineId(e.target.value);
-                  applyCatalogDefaults(brand, model, yearGroup, e.target.value);
-                }}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                {enginesForYear.map((eng) => (
-                  <option key={eng.id} value={eng.id}>{eng.name}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">KGM Aks</label>
-              <select
-                value={customAxle}
-                onChange={(e) => setCustomAxle(Number(e.target.value))}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                <option value={1}>1. Sınıf</option>
-                <option value={2}>2. Sınıf</option>
-                <option value={3}>3. Sınıf (Otobüs)</option>
-                <option value={4}>4. Sınıf (Kamyon)</option>
-                <option value={5}>5. Sınıf (TIR)</option>
-                <option value={6}>6. Sınıf (Moto)</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Lastik Adet</label>
-              <select
-                value={customTireCount}
-                onChange={(e) => setCustomTireCount(Number(e.target.value))}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              >
-                {[4, 6, 8, 10, 12].map((n) => (
-                  <option key={n} value={n}>{n} Adet</option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-bold opacity-65 block mb-0.5">Yük (Ton)</label>
-              <input
-                type="number"
-                min="0"
-                max="40"
-                step="0.5"
-                value={customCargoTons}
-                onChange={(e) => setCustomCargoTons(Number(e.target.value) || 0)}
-                className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                  darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-                }`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="text-[10px] font-bold opacity-65 block mb-0.5">Lastik Ebadı & Tipi</label>
+      {/* DRIVVO GÖRÜNÜMÜ — AKTİF ARACA ÖZEL BAKIM, LASTİK ESKİME PAYI, TAKVİM, HATIRLATICI */}
+      {garageMode === 'drivvo' && (
+        <div className="space-y-3">
+          {/* Araç Seçici Çubuk (Her araç ayrı ayrı hesaplanır!) */}
+          <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+            <span className="text-[10px] font-bold opacity-70 shrink-0">Hesaplanan Araç:</span>
             <select
-              value={customTireSize}
-              onChange={(e) => setCustomTireSize(e.target.value)}
-              className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${
-                darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
-              }`}
+              value={activeVehicle.id}
+              onChange={(e) => onSelectVehicle(e.target.value)}
+              className={`flex-1 min-w-0 text-xs font-black bg-transparent outline-none truncate ${darkMode ? 'text-emerald-400' : 'text-emerald-700'}`}
             >
-              {TIRE_CATALOG.map((t) => (
-                <option key={t.size} value={t.size}>
-                  {t.size} ({t.unitPrice.toLocaleString('tr-TR')} ₺/adet)
+              {vehicles.map((v) => (
+                <option key={v.id} value={v.id} className="bg-slate-900 text-white">
+                  {v.nickname}
                 </option>
               ))}
             </select>
           </div>
 
-          <button
-            type="submit"
-            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
-          >
-            <Save className="w-4 h-4" /> Aracı Garaja Kaydet ve Seç
-          </button>
-        </form>
+          <VehicleDrivvoPanel
+            key={activeVehicle.id}
+            vehicle={activeVehicle}
+            darkMode={darkMode}
+            onUpdateVehicle={onUpdateActiveVehicle}
+          />
+        </div>
       )}
 
-      {/* KAYITLI ARAÇLAR LİSTESİ */}
-      <div className="space-y-2">
-        {vehicles.map((v) => {
-          const isAct = v.id === activeVehicle.id;
-          return (
+      {/* ARAÇLARIM & YENİ ARAÇ EKLEME GÖRÜNÜMÜ */}
+      {garageMode === 'vehicles' && (
+        <>
+          {showAddForm && (
             <div
-              key={v.id}
-              onClick={() => onSelectVehicle(v.id)}
-              className={`p-3 rounded-2xl border cursor-pointer transition flex items-start gap-2.5 ${
-                isAct
-                  ? 'bg-emerald-500/10 border-emerald-500/60'
-                  : darkMode
-                  ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
-                  : 'bg-white border-slate-200 hover:border-slate-300'
+              className={`p-3.5 rounded-2xl border space-y-3 ${
+                darkMode ? 'bg-slate-950/90 border-slate-700' : 'bg-slate-50 border-slate-300'
               }`}
             >
-              <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                  darkMode ? 'bg-slate-950' : 'bg-slate-100'
-                }`}
-              >
-                {getVehicleIcon(v.vehicleType)}
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-black truncate">{v.nickname}</span>
-                  {isAct && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                </div>
-                <div className="text-[10px] opacity-70 truncate mt-0.5">
-                  {v.engineName} · {v.axleClass}. Sınıf · {v.tireCount} Lastik
-                </div>
-                <div className="flex flex-wrap gap-1.5 mt-1.5 text-[10px] font-bold">
-                  <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-200">
-                    {v.cityCons}/{v.highwayCons} {v.fuel.includes('elektrik') ? 'kWh' : 'L'}
-                  </span>
-                  {v.cargoTons > 0 && (
-                    <span className="px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-400">
-                      {v.cargoTons} ton yük
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {vehicles.length > 1 && (
+              {/* Katalogdan Seç vs Manuel Ekle (Google'dan Yakıt Çek) */}
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteVehicle(v.id);
-                  }}
-                  title="Garajdan Sil"
-                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white transition shrink-0"
+                  onClick={() => setAddMode('catalog')}
+                  className={`py-1.5 rounded-xl text-[11px] font-black border transition ${
+                    addMode === 'catalog'
+                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                      : darkMode
+                      ? 'bg-slate-900 border-slate-800 text-slate-300'
+                      : 'bg-white border-slate-200'
+                  }`}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  Katalogdan Seç (200+ Araç)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setAddMode('manual')}
+                  className={`py-1.5 rounded-xl text-[11px] font-black border transition flex items-center justify-center gap-1 ${
+                    addMode === 'manual'
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : darkMode
+                      ? 'bg-slate-900 border-slate-800 text-slate-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" /> Manuel + Google Yakıt
+                </button>
+              </div>
+
+              {addMode === 'catalog' ? (
+                <form onSubmit={handleSaveCatalogVehicle} className="space-y-2.5">
+                  {/* HIZLI MARKA / MODEL / MOTOR ARAMA */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 opacity-55 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Hızlı ara: Fiesta, Tesla, PCX, Doblo, Clio, F-MAX..."
+                      className={`w-full pl-8 pr-2.5 py-2 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                    />
+                    {searchHits.length > 0 && (
+                      <div
+                        className={`absolute left-0 right-0 z-50 mt-1 rounded-xl border shadow-2xl max-h-48 overflow-y-auto ${
+                          darkMode ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        {searchHits.map((h, i) => (
+                          <button
+                            key={`${h.engine.id}_${i}`}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handlePickSearchHit(h);
+                            }}
+                            onClick={() => handlePickSearchHit(h)}
+                            className={`w-full text-left px-3 py-2 text-[11px] border-b last:border-b-0 transition ${
+                              darkMode ? 'border-slate-800 hover:bg-slate-800' : 'border-slate-100 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="font-extrabold">
+                              {h.brand} {h.model} <span className="opacity-65">({h.yearGroup})</span>
+                            </div>
+                            <div className="text-[10px] opacity-75">
+                              {h.engine.name} · {h.engine.city}/{h.engine.highway}{' '}
+                              {h.engine.fuel.includes('elektrik') ? 'kWh' : 'L'}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {catalogSearch.trim().length >= 3 && searchHits.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const parts = catalogSearch.trim().split(/\s+/);
+                          setManBrand(parts[0] || '');
+                          setManModel(parts.slice(1).join(' ') || '');
+                          setAddMode('manual');
+                        }}
+                        className="w-full mt-1 py-1.5 px-2.5 rounded-xl bg-sky-600/15 border border-sky-500/40 text-sky-400 text-[11px] font-bold text-left"
+                      >
+                        Listede yok → "{catalogSearch}" aracını Manuel + Google'dan ekle →
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 6 KATEGORİ */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: 'car', label: 'Otomobil', icon: Car },
+                      { id: 'ev', label: 'Elektrikli', icon: Zap },
+                      { id: 'van', label: 'Kamyonet', icon: Truck },
+                      { id: 'moto', label: 'Motosiklet', icon: Bike },
+                      { id: 'truck', label: 'Kamyon/TIR', icon: Truck },
+                      { id: 'bus', label: 'Otobüs', icon: Bus }
+                    ].map((c) => {
+                      const Icon = c.icon;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => handleCategoryChange(c.id)}
+                          className={`py-1.5 px-1.5 rounded-xl border text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${
+                            catFilter === c.id
+                              ? 'bg-emerald-600 border-emerald-500 text-white'
+                              : darkMode
+                              ? 'bg-slate-900 border-slate-800 text-slate-300'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <Icon className="w-3 h-3" /> {c.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <input
+                    type="text"
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    maxLength={36}
+                    placeholder="Takma ad (örn. Eşim Fiesta, Kurye PCX, Şirket TIR)"
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                  />
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Marka</label>
+                      <select
+                        value={brand}
+                        onChange={(e) => {
+                          const b = e.target.value;
+                          const m = Object.keys(VEHICLE_DATABASE[b])[0];
+                          const y = Object.keys(VEHICLE_DATABASE[b][m])[0];
+                          const eId = VEHICLE_DATABASE[b][m][y][0].id;
+                          setBrand(b);
+                          setModel(m);
+                          setYearGroup(y);
+                          setEngineId(eId);
+                          applyCatalogDefaults(b, m, y, eId);
+                        }}
+                        className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                      >
+                        {availableBrands.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Model</label>
+                      <select
+                        value={model}
+                        onChange={(e) => {
+                          const m = e.target.value;
+                          const y = Object.keys(VEHICLE_DATABASE[brand][m])[0];
+                          const eId = VEHICLE_DATABASE[brand][m][y][0].id;
+                          setModel(m);
+                          setYearGroup(y);
+                          setEngineId(eId);
+                          applyCatalogDefaults(brand, m, y, eId);
+                        }}
+                        className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                      >
+                        {modelsForBrand.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Yıl</label>
+                      <select
+                        value={yearGroup}
+                        onChange={(e) => {
+                          const y = e.target.value;
+                          const eId = VEHICLE_DATABASE[brand][model][y][0].id;
+                          setYearGroup(y);
+                          setEngineId(eId);
+                          applyCatalogDefaults(brand, model, y, eId);
+                        }}
+                        className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                      >
+                        {yearsForModel.map((y) => (
+                          <option key={y} value={y}>{y}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Motor Seçeneği</label>
+                      <select
+                        value={engineId}
+                        onChange={(e) => {
+                          setEngineId(e.target.value);
+                          applyCatalogDefaults(brand, model, yearGroup, e.target.value);
+                        }}
+                        className={`w-full px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                      >
+                        {enginesForYear.map((eng) => (
+                          <option key={eng.id} value={eng.id}>{eng.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">KGM Aks</label>
+                      <select
+                        value={customAxle}
+                        onChange={(e) => setCustomAxle(Number(e.target.value))}
+                        className={`w-full px-1.5 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                      >
+                        <option value={1}>1. Sınıf</option>
+                        <option value={2}>2. Sınıf</option>
+                        <option value={3}>3. Sınıf</option>
+                        <option value={4}>4. Sınıf</option>
+                        <option value={5}>5. Sınıf</option>
+                        <option value={6}>6. Sınıf (Moto)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Lastik</label>
+                      <select
+                        value={customTireCount}
+                        onChange={(e) => setCustomTireCount(Number(e.target.value))}
+                        className={`w-full px-1.5 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                      >
+                        {[2, 4, 6, 8, 10, 12].map((n) => (
+                          <option key={n} value={n}>{n} Adet</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">Yük (Ton)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="40"
+                        step="0.5"
+                        value={customCargoTons}
+                        onChange={(e) => setCustomCargoTons(Number(e.target.value) || 0)}
+                        className={`w-full px-2 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-4 h-4" /> Aracı Garaja Kaydet ve Seç
+                  </button>
+                </form>
+              ) : (
+                /* MANUEL ARAÇ EKLEME + GOOGLE / WEB YAKIT TÜKETİMİ ARAMA */
+                <form onSubmit={handleSaveManualVehicle} className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Marka (örn. Ford, Honda)"
+                      value={manBrand}
+                      onChange={(e) => setManBrand(e.target.value)}
+                      className={`px-2.5 py-2 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Model (örn. Fiesta, PCX 125)"
+                      value={manModel}
+                      onChange={(e) => setManModel(e.target.value)}
+                      className={`px-2.5 py-2 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="number"
+                      min="1990"
+                      max="2027"
+                      placeholder="Yıl"
+                      value={manYear}
+                      onChange={(e) => setManYear(e.target.value)}
+                      className={`px-2 py-2 rounded-xl text-xs font-bold border outline-none ${inputCls}`}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Motor (1.4 TDCi)"
+                      value={manEngine}
+                      onChange={(e) => setManEngine(e.target.value)}
+                      className={`col-span-2 px-2.5 py-2 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={manCategory}
+                      onChange={(e) => {
+                        const c = e.target.value;
+                        setManCategory(c);
+                        if (c === 'ev') setManFuel('elektrik_dc');
+                        if (c === 'moto') {
+                          setManAxle(6);
+                          setManTireCount(2);
+                        } else if (c === 'truck') {
+                          setManAxle(5);
+                          setManTireCount(12);
+                        } else if (c === 'bus') {
+                          setManAxle(3);
+                          setManTireCount(6);
+                        } else {
+                          setManAxle(1);
+                          setManTireCount(4);
+                        }
+                      }}
+                      className={`px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                    >
+                      <option value="car">Otomobil / SUV</option>
+                      <option value="ev">Elektrikli (EV)</option>
+                      <option value="van">Kamyonet / Panelvan</option>
+                      <option value="moto">Motosiklet / Scooter</option>
+                      <option value="truck">Kamyon / TIR</option>
+                      <option value="bus">Otobüs / Midibüs</option>
+                    </select>
+
+                    <select
+                      value={manFuel}
+                      onChange={(e) => setManFuel(e.target.value)}
+                      className={`px-2 py-2 rounded-xl text-xs font-bold border ${inputCls}`}
+                    >
+                      <option value="benzin">Benzin</option>
+                      <option value="motorin">Motorin (Dizel)</option>
+                      <option value="lpg">LPG</option>
+                      <option value="elektrik_dc">Elektrik (kWh)</option>
+                    </select>
+                  </div>
+
+                  {/* WEB / GOOGLE'DAN YAKIT TÜKETİMİNİ OTOMATİK AL */}
+                  <button
+                    type="button"
+                    onClick={handleLookupManualFuel}
+                    disabled={manLookupBusy}
+                    className="w-full py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition"
+                  >
+                    {manLookupBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5" />
+                    )}
+                    {manLookupBusy ? 'Web / Google taranıyor...' : "Google / Web'den Yakıt Tüketimini Al"}
+                  </button>
+
+                  {manLookupInfo && (
+                    <div
+                      className={`px-2.5 py-2 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2 ${
+                        manLookupInfo.ok
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      <span>{manLookupInfo.text}</span>
+                      {manLookupInfo.googleUrl && (
+                        <a
+                          href={manLookupInfo.googleUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 underline flex items-center gap-0.5 text-sky-400"
+                        >
+                          Google <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] opacity-65 block mb-0.5">
+                        Şehir İçi ({manFuel.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={manCityCons}
+                        onChange={(e) => setManCityCons(e.target.value)}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] opacity-65 block mb-0.5">
+                        Uzun Yol ({manFuel.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={manHwyCons}
+                        onChange={(e) => setManHwyCons(e.target.value)}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-4 h-4" /> Manuel Aracı Kaydet ve Seç
+                  </button>
+                </form>
               )}
             </div>
-          );
-        })}
-      </div>
+          )}
 
-      {/* AKTİF ARAÇ YÜK (TON) & LASTİK CANLI HESAPLAYICI */}
-      <div
-        className={`p-3.5 rounded-2xl border space-y-3 ${
-          darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
-        }`}
-      >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-black flex items-center gap-1.5 text-orange-400">
-            <Weight className="w-4 h-4" /> Aktif Araç Yük &amp; Lastik Ayarı
-          </span>
-          <span className="text-xs font-black tabular-nums">
-            {activeVehicle.cargoTons} / {activeVehicle.maxPayloadTons} Ton
-          </span>
-        </div>
+          {/* KAYITLI ARAÇLAR LİSTESİ (HER BİRİNİN AYRI ESKİME & UYARI ROZETİYLE) */}
+          <div className="space-y-2">
+            {vehicles.map((v) => {
+              const isAct = v.id === activeVehicle.id;
+              const stats = computeVehicleDrivvoAnalytics(v);
+              return (
+                <div
+                  key={v.id}
+                  onClick={() => onSelectVehicle(v.id)}
+                  className={`p-3 rounded-2xl border cursor-pointer transition flex items-start gap-2.5 ${
+                    isAct
+                      ? 'bg-emerald-500/10 border-emerald-500/60'
+                      : darkMode
+                      ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      darkMode ? 'bg-slate-950' : 'bg-slate-100'
+                    }`}
+                  >
+                    {getVehicleIcon(v.vehicleType)}
+                  </div>
 
-        <input
-          type="range"
-          min="0"
-          max={activeVehicle.maxPayloadTons}
-          step={activeVehicle.maxPayloadTons > 5 ? '0.5' : '0.1'}
-          value={activeVehicle.cargoTons}
-          onChange={(e) => onUpdateActiveVehicle({ cargoTons: Number(e.target.value) })}
-          className="w-full accent-orange-500"
-        />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-black truncate">{v.nickname}</span>
+                      {isAct && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    </div>
+                    <div className="text-[10px] opacity-70 truncate mt-0.5">
+                      {v.engineName} · {v.axleClass}. Sınıf · {v.tireCount} Lastik
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-1.5 text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-200">
+                        {v.cityCons}/{v.highwayCons} {v.fuel.includes('elektrik') ? 'kWh' : 'L'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                        Lastik %{stats.tireAging.effectiveWearPct}
+                      </span>
+                      {stats.urgentReminderCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 flex items-center gap-0.5">
+                          <Bell className="w-2.5 h-2.5" /> {stats.urgentReminderCount}
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
-        <div className="grid grid-cols-3 gap-2 text-[11px]">
-          <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-            <div className="text-[10px] opacity-65 flex items-center gap-1">
-              <Fuel className="w-3 h-3 text-emerald-400" /> Yüklü Yakıt
-            </div>
-            <div className="font-black text-emerald-400 tabular-nums mt-0.5">
-              {calculationResult.fuelCost.toLocaleString('tr-TR')} ₺
-            </div>
-            {calculationResult.cargoFuelExtraCost > 0 && (
-              <div className="text-[9px] text-orange-400">+{calculationResult.cargoFuelExtraCost.toLocaleString('tr-TR')} ₺ yük</div>
-            )}
+                  <div className="flex flex-col gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectVehicle(v.id);
+                        setGarageMode('drivvo');
+                      }}
+                      title="Bu aracın masraf, lastik & takvimini aç"
+                      className="p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-600 text-sky-400 hover:text-white transition"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                    </button>
+                    {vehicles.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteVehicle(v.id);
+                        }}
+                        title="Garajdan Sil"
+                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
-          <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-            <div className="text-[10px] opacity-65 flex items-center gap-1">
-              <Disc className="w-3 h-3 text-amber-400" /> {activeOwnership.tireCount} Lastik
+          {/* AKTİF ARAÇ YÜK (TON) & LASTİK CANLI HESAPLAYICI */}
+          <div
+            className={`p-3.5 rounded-2xl border space-y-2.5 ${
+              darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black flex items-center gap-1.5 text-orange-400">
+                <Weight className="w-4 h-4" /> Aktif Araç Yük &amp; Lastik Etkisi
+              </span>
+              <span className="text-xs font-black tabular-nums">
+                {activeVehicle.cargoTons} / {activeVehicle.maxPayloadTons} Ton
+              </span>
             </div>
-            <div className="font-black text-amber-400 tabular-nums mt-0.5">
-              {calculationResult.routeTireCost.toLocaleString('tr-TR')} ₺
-            </div>
-            <div className="text-[9px] opacity-65">{activeOwnership.tirePerKm} ₺/km</div>
-          </div>
 
-          <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-            <div className="text-[10px] opacity-65">Ton Başı</div>
-            <div className="font-black text-sky-400 tabular-nums mt-0.5">
-              {activeVehicle.cargoTons > 0
-                ? `${Math.round((calculationResult.options[0]?.totalCost || 0) / activeVehicle.cargoTons).toLocaleString('tr-TR')} ₺`
-                : '—'}
+            <input
+              type="range"
+              min="0"
+              max={activeVehicle.maxPayloadTons}
+              step={activeVehicle.maxPayloadTons > 5 ? '0.5' : '0.1'}
+              value={activeVehicle.cargoTons}
+              onChange={(e) => onUpdateActiveVehicle({ cargoTons: Number(e.target.value) })}
+              className="w-full accent-orange-500"
+            />
+
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                <div className="text-[10px] opacity-65 flex items-center gap-1">
+                  <Fuel className="w-3 h-3 text-emerald-400" /> Rota Yakıt
+                </div>
+                <div className="font-black text-emerald-400 tabular-nums mt-0.5">
+                  {calculationResult.fuelCost.toLocaleString('tr-TR')} ₺
+                </div>
+                {calculationResult.cargoFuelExtraCost > 0 && (
+                  <div className="text-[9px] text-orange-400">
+                    +{calculationResult.cargoFuelExtraCost.toLocaleString('tr-TR')} ₺ yük
+                  </div>
+                )}
+              </div>
+
+              <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                <div className="text-[10px] opacity-65 flex items-center gap-1">
+                  <Disc className="w-3 h-3 text-amber-400" /> {activeOwnership.tireCount} Lastik
+                </div>
+                <div className="font-black text-amber-400 tabular-nums mt-0.5">
+                  {calculationResult.routeTireCost.toLocaleString('tr-TR')} ₺
+                </div>
+                <div className="text-[9px] opacity-65">%{activeDrivvo.tireAging.effectiveWearPct} eskidi</div>
+              </div>
+
+              <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                <div className="text-[10px] opacity-65">Ton Başı</div>
+                <div className="font-black text-sky-400 tabular-nums mt-0.5">
+                  {activeVehicle.cargoTons > 0
+                    ? `${Math.round((calculationResult.options[0]?.totalCost || 0) / activeVehicle.cargoTons).toLocaleString('tr-TR')} ₺`
+                    : '—'}
+                </div>
+                <div className="text-[9px] opacity-65">₺ / ton</div>
+              </div>
             </div>
-            <div className="text-[9px] opacity-65">₺ / ton</div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }

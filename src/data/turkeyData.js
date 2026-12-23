@@ -3,6 +3,13 @@
 // Canlı veriler /api/prices/all üzerinden anlık güncellenir; bu veriler ilk yükleme ve yedek olarak kullanılır.
 // ============================================================================
 
+import {
+  EXTRA_MODELS_FOR_EXISTING_BRANDS,
+  EXTRA_BRANDS_DATABASE,
+  EXTRA_BRAND_CATEGORY_LISTS,
+  EXTRA_TIRE_PRESETS
+} from './extraVehicles';
+
 export const DEFAULT_FUEL_PRICES = {
   benzin: 76.0,
   motorin: 86.9,
@@ -1268,7 +1275,30 @@ export const VEHICLE_DATABASE = {
   }
 };
 
+// 2006–2026 ek modelleri mevcut markalara ve yeni markalara birleştir (Fiesta, EV, Kamyonet, Motosiklet)
+Object.entries(EXTRA_MODELS_FOR_EXISTING_BRANDS).forEach(([brandName, extraModels]) => {
+  if (!VEHICLE_DATABASE[brandName]) {
+    VEHICLE_DATABASE[brandName] = {};
+  }
+  Object.entries(extraModels).forEach(([modelName, yearsObj]) => {
+    VEHICLE_DATABASE[brandName][modelName] = {
+      ...(VEHICLE_DATABASE[brandName][modelName] || {}),
+      ...yearsObj
+    };
+  });
+});
+
+Object.entries(EXTRA_BRANDS_DATABASE).forEach(([brandName, modelsObj]) => {
+  VEHICLE_DATABASE[brandName] = {
+    ...(VEHICLE_DATABASE[brandName] || {}),
+    ...modelsObj
+  };
+});
+
 export const VEHICLE_BRAND_CATEGORIES = {
+  ev: EXTRA_BRAND_CATEGORY_LISTS.ev,
+  van: EXTRA_BRAND_CATEGORY_LISTS.van,
+  moto: EXTRA_BRAND_CATEGORY_LISTS.moto,
   truck: [
     'Ford Trucks (Kamyon/TIR)',
     'Mercedes-Benz Kamyon',
@@ -1284,6 +1314,7 @@ export const VEHICLE_BRAND_CATEGORIES = {
 };
 
 export const TIRE_CATALOG = [
+  ...EXTRA_TIRE_PRESETS,
   { size: '185/65 R15', label: '185/65 R15 (Ekonomik Binek)', unitPrice: 3250, count: 4, lifeKm: 45000, category: 'car' },
   { size: '205/55 R16', label: '205/55 R16 (C-Sedan / HB)', unitPrice: 4150, count: 4, lifeKm: 45000, category: 'car' },
   { size: '215/55 R17', label: '215/55 R17 (Crossover)', unitPrice: 5650, count: 4, lifeKm: 45000, category: 'car' },
@@ -1296,4 +1327,25 @@ export const TIRE_CATALOG = [
   { size: '315/70 R22.5 (TIR / Çekici)', label: '315/70 R22.5 (F-MAX / Actros / Scania / Volvo — 12 Lastik)', unitPrice: 16500, count: 12, lifeKm: 140000, category: 'truck' },
   { size: '315/80 R22.5 (Ağır Yük Kamyon)', label: '315/80 R22.5 (Kırkayak / Axor / Şantiye — 10 Lastik)', unitPrice: 17200, count: 10, lifeKm: 125000, category: 'truck' }
 ];
+
+export function getAllVehicleCatalogEntries() {
+  const entries = [];
+  Object.entries(VEHICLE_DATABASE).forEach(([brand, models]) => {
+    Object.entries(models).forEach(([model, years]) => {
+      Object.entries(years).forEach(([yearGroup, engines]) => {
+        engines.forEach((engine) => {
+          entries.push({
+            brand,
+            model,
+            yearGroup,
+            engine,
+            searchText: `${brand} ${model} ${yearGroup} ${engine.name} ${engine.fuel}`.toLocaleLowerCase('tr-TR')
+          });
+        });
+      });
+    });
+  });
+  return entries;
+}
+
 

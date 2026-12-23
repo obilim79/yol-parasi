@@ -263,30 +263,129 @@ function buildTurkishInstruction(step) {
   };
 }
 
-export async function fetchOsrmDirections({ fromLat, fromLng, toLat, toLng, viaLat, viaLng }) {
-  const fLat = Number(fromLat);
-  const fLng = Number(fromLng);
-  const tLat = Number(toLat);
-  const tLng = Number(toLng);
+// Valhalla Polyline6 Çözücü (Hassasiyet: 1e6)
+function decodePolyline6(str) {
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  const coords = [];
+  const factor = 1e6;
+  while (index < str.length) {
+    let shift = 0;
+    let result = 0;
+    let b;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
 
-  if (![fLat, fLng, tLat, tLng].every(Number.isFinite)) {
-    throw new Error('Geçersiz rota koordinatları');
+    shift = 0;
+    result = 0;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coords.push([Number((lat / factor).toFixed(6)), Number((lng / factor).toFixed(6))]);
   }
+  return coords;
+}
 
-  const hasVia = Number.isFinite(Number(viaLat)) && Number.isFinite(Number(viaLng));
-  const coordStr = hasVia
-    ? `${fLng},${fLat};${Number(viaLng)},${Number(viaLat)};${tLng},${tLat}`
-    : `${fLng},${fLat};${tLng},${tLat}`;
+function mapValhallaManeuverModifier(type) {
+  // Valhalla maneuver types: 9=slight right, 10=right, 11=sharp right, 12/13=uturn, 14=sharp left, 15=left, 16=slight left
+  if (type === 9) return 'slight right';
+  if (type === 10 || type === 20 || type === 18) return 'right';
+  if (type === 11) return 'sharp right';
+  if (type === 12 || type === 13) return 'uturn';
+  if (type === 14) return 'sharp left';
+  if (type === 15 || type === 21 || type === 19) return 'left';
+  if (type === 16) return 'slight left';
+  return 'straight';
+}
 
-  const cacheKey = `osrm:${coordStr}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+async function fetchValhallaRoute({ fLat, fLng, tLat, tLng, avoidTolls = false }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
+  try {
+    const body = {
+      locations: [
+        { lat: fLat, lon: fLng },
+        { lat: tLat, lon: tLng }
+      ],
+      costing: 'auto',
+      costing_options: {
+        auto: avoidTolls
+          ? { use_tolls: 0, use_ferry: 0, use_highways: 0.35 }
+          : { use_tolls: 1, use_ferry: 0.2 }
+      },
+      directions_options: { units: 'kilometers', language: 'tr-TR' }
+    };
+    const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': USER_AGENT
+      },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) throw new Error(`Valhalla HTTP ${res.status}`);
+    const data = await res.json();
+    const leg = data?.trip?.legs?.[0];
+    if (!leg?.shape) throw new Error('Valhalla shape yok');
 
-  const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`;
-  const data = await fetchJson(url, 10000);
-  const route = data?.routes?.[0];
-  if (!route) throw new Error('OSRM rota bulunamadı');
+    const polyline = decodePolyline6(leg.shape);
+    const steps = [];
+    let cumKm = 0;
+    for (const m of leg.maneuvers || []) {
+      const lenKm = Number(m.length || 0);
+      const durMin = Number(((m.time || 0) / 60).toFixed(1));
+      const idx = Math.min(polyline.length - 1, Math.max(0, Number(m.begin_shape_index || 0)));
+      const pt = polyline[idx] || [fLat, fLng];
+      const roadOrLine = Array.isArray(m.street_names) && m.street_names.length > 0
+        ? m.street_names.join(' · ')
+        : 'Karayolu';
+      const isArrive = m.type === 4 || m.type === 5 || m.type === 6;
+      const isDepart = m.type === 1 || m.type === 2 || m.type === 3;
 
+      steps.push({
+        id: `val_${avoidTolls ? 'free' : 'fast'}_${steps.length}`,
+        atKm: Number(cumKm.toFixed(2)),
+        distanceKm: Number(lenKm.toFixed(2)),
+        durationMin: durMin,
+        kind: isDepart ? 'depart' : isArrive ? 'arrive' : m.toll ? 'toll' : 'turn',
+        maneuverType: isDepart ? 'depart' : isArrive ? 'arrive' : 'turn',
+        modifier: mapValhallaManeuverModifier(m.type),
+        title: (m.verbal_pre_transition_instruction || m.instruction || 'Devam edin').split('.')[0].slice(0, 56),
+        instruction: m.instruction || `${roadOrLine} boyunca ilerleyin`,
+        roadOrLine,
+        lat: pt[0],
+        lng: pt[1],
+        checkpointCost: 0
+      });
+      cumKm += lenKm;
+    }
+
+    return {
+      id: avoidTolls ? 'route_toll_free' : 'route_fast',
+      label: avoidTolls ? 'Ücretsiz Yol (Gişesiz)' : 'En Hızlı Rota (Otoyol)',
+      isTollFree: avoidTolls,
+      distanceKm: Number((data.trip.summary?.length || cumKm).toFixed(1)),
+      durationMin: Math.max(2, Math.round((data.trip.summary?.time || 0) / 60)),
+      polyline,
+      steps,
+      engine: 'valhalla'
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseOsrmRouteObject(route, fLat, fLng, idx = 0) {
   const polyline = (route.geometry?.coordinates || []).map(([lng, lat]) => [
     Number(lat.toFixed(6)),
     Number(lng.toFixed(6))
@@ -304,7 +403,7 @@ export async function fetchOsrmDirections({ fromLat, fromLng, toLat, toLng, viaL
       const isHighway = Boolean(st.ref && /^O-\d|TEM|E\d{2}/i.test(st.ref));
 
       rawSteps.push({
-        id: `osrm_${rawSteps.length}`,
+        id: `osrm_${idx}_${rawSteps.length}`,
         atKm: Number((cumDistM / 1000).toFixed(2)),
         distanceKm: Number((distM / 1000).toFixed(2)),
         durationMin: Number((durS / 60).toFixed(1)),
@@ -329,20 +428,278 @@ export async function fetchOsrmDirections({ fromLat, fromLng, toLat, toLng, viaL
     }
   }
 
-  // Çok kısa ardışık "exit roundabout" / 10m altı mikro adımları filtrele ama ilk ve son adımı koru
-  const steps = rawSteps.filter((st, idx) => {
-    if (idx === 0 || idx === rawSteps.length - 1) return true;
+  const steps = rawSteps.filter((st, sIdx) => {
+    if (sIdx === 0 || sIdx === rawSteps.length - 1) return true;
     if (st.maneuverType === 'exit roundabout' && st.distanceKm < 0.05) return false;
     return st.distanceKm >= 0.04 || st.kind === 'highway';
   });
 
-  const payload = {
+  return {
+    id: idx === 0 ? 'route_fast' : `route_alt_${idx}`,
+    label: idx === 0 ? 'En Hızlı Rota (Otoyol)' : `Alternatif Yol ${idx}`,
+    isTollFree: false,
     distanceKm: Number((route.distance / 1000).toFixed(1)),
-    durationMin: Math.round(route.duration / 60),
+    durationMin: Math.max(2, Math.round(route.duration / 60)),
     polyline,
     steps,
+    engine: 'osrm'
+  };
+}
+
+export async function fetchOsrmDirections({ fromLat, fromLng, toLat, toLng, viaLat, viaLng }) {
+  const fLat = Number(fromLat);
+  const fLng = Number(fromLng);
+  const tLat = Number(toLat);
+  const tLng = Number(toLng);
+
+  if (![fLat, fLng, tLat, tLng].every(Number.isFinite)) {
+    throw new Error('Geçersiz rota koordinatları');
+  }
+
+  const hasVia = Number.isFinite(Number(viaLat)) && Number.isFinite(Number(viaLng));
+  const coordStr = hasVia
+    ? `${fLng},${fLat};${Number(viaLng)},${Number(viaLat)};${tLng},${tLat}`
+    : `${fLng},${fLat};${tLng},${tLat}`;
+
+  const cacheKey = `osrm_multi_v2:${coordStr}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordStr}?alternatives=2&overview=full&geometries=geojson&steps=true`;
+
+  // Paralel olarak OSRM (en hızlı + alternatif) ve Valhalla (ücretsiz / gişesiz yol) çek
+  const [osrmRes, tollFreeRes] = await Promise.allSettled([
+    fetchJson(osrmUrl, 9000),
+    hasVia ? Promise.resolve(null) : fetchValhallaRoute({ fLat, fLng, tLat, tLng, avoidTolls: true })
+  ]);
+
+  const alternatives = [];
+
+  if (osrmRes.status === 'fulfilled' && Array.isArray(osrmRes.value?.routes) && osrmRes.value.routes.length > 0) {
+    osrmRes.value.routes.slice(0, 2).forEach((r, idx) => {
+      alternatives.push(parseOsrmRouteObject(r, fLat, fLng, idx));
+    });
+  } else {
+    // OSRM başarısız olursa Valhalla hızlı rotayı dene
+    try {
+      const valFast = await fetchValhallaRoute({ fLat, fLng, tLat, tLng, avoidTolls: false });
+      alternatives.push(valFast);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Ücretsiz (gişesiz) Valhalla rotasını ekle (mevcut en hızlı rotadan anlamlı şekilde farklıysa veya tek rotaysa)
+  if (tollFreeRes.status === 'fulfilled' && tollFreeRes.value) {
+    const tf = tollFreeRes.value;
+    const primary = alternatives[0];
+    if (!primary) {
+      alternatives.push(tf);
+    } else {
+      const distDiff = Math.abs(tf.distanceKm - primary.distanceKm);
+      const durDiff = Math.abs(tf.durationMin - primary.durationMin);
+      if (distDiff >= 2.5 || durDiff >= 5) {
+        alternatives.push(tf);
+      } else {
+        // Zaten en hızlı rota ücretsiz yolla aynıysa işaretle
+        primary.isTollFree = true;
+        primary.label = 'En Hızlı Rota (Ücretsiz)';
+      }
+    }
+  }
+
+  if (alternatives.length === 0) {
+    throw new Error('Rota servislerinden yanıt alınamadı');
+  }
+
+  const main = alternatives[0];
+  const payload = {
+    distanceKm: main.distanceKm,
+    durationMin: main.durationMin,
+    polyline: main.polyline,
+    steps: main.steps,
+    alternatives,
     live: true
   };
 
   return setCached(cacheKey, payload);
 }
+
+// ============================================================================
+// 4. MANUEL ARAÇ İÇİN WEB / GOOGLE YAKIT TÜKETİMİ ARAMA & AKILLI TAHMİN
+// ============================================================================
+export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint = '' }) {
+  const rawQ = String(query || '').trim();
+  if (rawQ.length < 2) {
+    throw new Error('Lütfen marka ve model bilgisi girin');
+  }
+
+  const cacheKey = `veh:${rawQ.toLowerCase()}:${category}:${fuelHint}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  const lower = rawQ.toLowerCase();
+  const isEv =
+    category === 'ev' ||
+    fuelHint === 'elektrik_dc' ||
+    /\b(ev|elektrik|electric|tesla|togg|ioniq|byd|zoe|taycan|eqa|eqb|eqe|ex30|mg4|e-208|e-2008|kwh)\b/i.test(lower);
+  const isMoto =
+    category === 'moto' ||
+    /\b(pcx|nmax|xmax|forza|vespa|yamaha|honda\s*(dio|activa|cb|nc|africa)|bajaj|pulsar|dominar|cfmoto|kawasaki|ducati|scooter|moto|\d{2,4}\s*cc)\b/i.test(lower);
+  const isTruck =
+    category === 'truck' ||
+    /\b(tır|tir|kamyon|actros|axor|f-max|scania|volvo\s*fh|man\s*tgx|daf\s*xf|iveco\s*s-way|çekici)\b/i.test(lower);
+  const isBus =
+    category === 'bus' ||
+    /\b(otobüs|otobus|travego|tourismo|setra|lion's\s*coach|maraton|prestij|sultan|midibüs)\b/i.test(lower);
+  const isVan =
+    category === 'van' ||
+    /\b(doblo|fiorino|caddy|transporter|transit|courier|connect|custom|kangoo|trafic|master|vito|sprinter|berlingo|rifter|partner|boxer|ducato|jumper|hilux|l200|ranger|amarok|d-max|daily|bongo|h-100|kamyonet|panelvan)\b/i.test(lower);
+  const isHybrid = /\b(hybrid|hibrit|e-tech|e:hev|dm-i|phev|mhev)\b/i.test(lower);
+  const isDiesel =
+    !isEv &&
+    (fuelHint === 'motorin' ||
+      /\b(dizel|diesel|tdci|tdi|dci|cdti|crdi|multijet|mjet|bluehdi|hdi|ecoblue|d-4d|cdi|jtd)\b/i.test(lower));
+  const isLpg = !isEv && (fuelHint === 'lpg' || /\b(lpg|eco-g|fabrika\s*lpg)\b/i.test(lower));
+
+  const detectedFuel = isEv ? 'elektrik_dc' : isLpg ? 'lpg' : isDiesel ? 'motorin' : 'benzin';
+  const detectedCategory = isTruck ? 'truck' : isBus ? 'bus' : isMoto ? 'moto' : isEv ? 'ev' : isVan ? 'van' : 'car';
+
+  // Canlı web sayfasından (auto-data.net) teknik yakıt tüketimi okumayı dene
+  let webCombined = null;
+  let webCity = null;
+  let webHighway = null;
+  let webSource = '';
+
+  try {
+    const searchUrl = `https://www.auto-data.net/en/results?search=${encodeURIComponent(rawQ)}`;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5500);
+    const r = await fetch(searchUrl, {
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
+      }
+    });
+    clearTimeout(t);
+    if (r.ok) {
+      const html = await r.text();
+      const tokens = lower.split(/\s+/).filter((w) => w.length >= 2 && !/^(19|20)\d{2}$/.test(w));
+      const linkMatches = [...html.matchAll(/href="((?:https:\/\/www\.auto-data\.net)?\/en\/[a-z0-9-]+-\d+)"/gi)]
+        .map((m) => (m[1].startsWith('http') ? m[1] : `https://www.auto-data.net${m[1]}`));
+      const bestLink = linkMatches.find((u) => {
+        const ul = u.toLowerCase();
+        return tokens.slice(0, 2).every((tok) => ul.includes(tok.replace(/[^a-z0-9]/g, '')));
+      });
+
+      if (bestLink) {
+        const ctrl2 = new AbortController();
+        const t2 = setTimeout(() => ctrl2.abort(), 5500);
+        const r2 = await fetch(bestLink, {
+          signal: ctrl2.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
+          }
+        });
+        clearTimeout(t2);
+        if (r2.ok) {
+          const h2 = await r2.text();
+          const rows = [...h2.matchAll(/<tr[^>]*>[\s\S]*?<\/tr>/gi)].map((m) =>
+            m[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+          );
+          for (const row of rows) {
+            const numMatch = row.match(/(\d{1,2}(?:\.\d{1,2})?)\s*(?:l\/100|kwh\/100)/i);
+            if (!numMatch) continue;
+            const val = Number(numMatch[1]);
+            if (!Number.isFinite(val) || val <= 0.5 || val > 60) continue;
+            if (/urban/i.test(row) && !/extra/i.test(row) && !webCity) webCity = val;
+            else if (/extra\s*urban/i.test(row) && !webHighway) webHighway = val;
+            else if (/combined|average|consumption/i.test(row) && !webCombined) webCombined = val;
+          }
+          if (webCity || webHighway || webCombined) {
+            webSource = 'Auto-Data.net Canlı Teknik Veri';
+          }
+        }
+      }
+    }
+  } catch {
+    // akıllı motor hacmi / kategori referansına geç
+  }
+
+  // Motor hacmi çıkarımı (örn. 1.0, 1.4, 1.6, 2.0, 125cc, 250cc)
+  const literMatch = lower.match(/\b([0-5][.,][0-9])\b/);
+  const ccMatch = lower.match(/\b(\d{2,4})\s*cc\b/);
+  const liters = literMatch ? Number(literMatch[1].replace(',', '.')) : null;
+  const cc = ccMatch ? Number(ccMatch[1]) : null;
+
+  let estCity;
+  let estHwy;
+
+  if (webCity && webHighway) {
+    estCity = webCity;
+    estHwy = webHighway;
+  } else if (webCombined) {
+    estCity = Number((isEv ? webCombined * 0.92 : webCombined * 1.2).toFixed(1));
+    estHwy = Number((isEv ? webCombined * 1.08 : webCombined * 0.84).toFixed(1));
+  } else if (isEv) {
+    estCity = isVan ? 21.5 : 15.4;
+    estHwy = isVan ? 25.5 : 18.2;
+  } else if (isTruck) {
+    estCity = 29.0;
+    estHwy = 23.0;
+  } else if (isBus) {
+    estCity = 30.0;
+    estHwy = 22.5;
+  } else if (isMoto) {
+    const engineCc = cc || (/\b50\b/.test(lower) ? 50 : /\b(110|125)\b/.test(lower) ? 125 : /\b(250|300|350)\b/.test(lower) ? 250 : /\b(500|650|700|750)\b/.test(lower) ? 650 : /\b(1000|1100|1250|1300)\b/.test(lower) ? 1100 : 150);
+    if (engineCc <= 125) {
+      estCity = 2.4;
+      estHwy = 2.1;
+    } else if (engineCc <= 350) {
+      estCity = 3.5;
+      estHwy = 3.0;
+    } else if (engineCc <= 750) {
+      estCity = 4.9;
+      estHwy = 4.1;
+    } else {
+      estCity = 6.2;
+      estHwy = 5.1;
+    }
+  } else if (isVan) {
+    const base = isDiesel ? (liters && liters >= 2.0 ? 8.2 : 6.1) : 9.0;
+    estCity = Number(base.toFixed(1));
+    estHwy = Number((base * 0.77).toFixed(1));
+  } else {
+    const disp = liters || 1.5;
+    if (isHybrid) {
+      estCity = Number((3.8 + disp * 0.45).toFixed(1));
+      estHwy = Number((4.2 + disp * 0.45).toFixed(1));
+    } else if (isDiesel) {
+      estCity = Number((3.9 + disp * 1.1).toFixed(1));
+      estHwy = Number((2.8 + disp * 0.78).toFixed(1));
+    } else if (isLpg) {
+      estCity = Number((6.4 + disp * 2.1).toFixed(1));
+      estHwy = Number((4.4 + disp * 1.35).toFixed(1));
+    } else {
+      estCity = Number((4.8 + disp * 1.85).toFixed(1));
+      estHwy = Number((3.4 + disp * 1.15).toFixed(1));
+    }
+  }
+
+  const result = {
+    ok: true,
+    query: rawQ,
+    category: detectedCategory,
+    fuel: detectedFuel,
+    cityCons: Number(estCity.toFixed(1)),
+    highwayCons: Number(estHwy.toFixed(1)),
+    combinedCons: Number(((estCity * 0.45 + estHwy * 0.55)).toFixed(1)),
+    axleClass: isTruck ? 5 : isBus ? 3 : isMoto ? 6 : isVan && /\b(transporter|transit|master|sprinter|crafter|boxer|ducato|jumper|daily)\b/i.test(lower) ? 2 : 1,
+    tireCount: isTruck ? 12 : isBus ? 6 : isMoto ? 2 : 4,
+    source: webSource || 'Motor Hacmi & Kategori Referans Analizi',
+    googleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`${rawQ} yakıt tüketimi lt 100 km`)}`
+  };
+
+  return setCached(cacheKey, result);
+}
+
