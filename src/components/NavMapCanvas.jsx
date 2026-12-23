@@ -17,6 +17,7 @@ export default function NavMapCanvas({
   fromPoint,
   toPoint,
   itinerary,
+  hybridMapLegs = null,
   alternativeRoutes = [],
   selectedAltId = 'route_fast',
   onSelectAlternative,
@@ -200,22 +201,50 @@ export default function NavMapCanvas({
             [toPoint.lat, toPoint.lng]
           ];
 
-    // 2. Planlama modunda ana seçili rota çizgisi
+    // 2. Planlama modunda ana seçili rota çizgisi (Hibrit çok etaplı veya standart tek çizgi)
     if (!isNavigating) {
-      L.polyline(poly, {
-        color: '#0f172a',
-        weight: 9,
-        opacity: 0.45
-      }).addTo(rGroup);
-      L.polyline(poly, {
-        color:
-          activeModeId === 'car_ferry' || activeModeId === 'sea_bus' || activeModeId === 'intercity_flight'
-            ? '#0284c7'
-            : '#10b981',
-        weight: 5.5,
-        opacity: 0.98,
-        dashArray: activeModeId === 'intercity_flight' ? '10, 10' : undefined
-      }).addTo(rGroup);
+      if (Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0) {
+        hybridMapLegs.forEach((leg) => {
+          if (!Array.isArray(leg.polyline) || leg.polyline.length < 2) return;
+          L.polyline(leg.polyline, {
+            color: '#0f172a',
+            weight: 9,
+            opacity: 0.4
+          }).addTo(rGroup);
+          L.polyline(leg.polyline, {
+            color: leg.color || '#10b981',
+            weight: 5.5,
+            opacity: 0.98,
+            dashArray: leg.dashed ? '9, 7' : undefined
+          }).addTo(rGroup);
+
+          const mid = leg.polyline[Math.floor(leg.polyline.length * 0.5)];
+          if (mid) {
+            const legBadge = L.divIcon({
+              className: 'yp-leg-pill',
+              html: `<div style="display:inline-flex;align-items:center;width:max-content;background:${leg.color || '#10b981'};color:#fff;padding:3px 9px;border-radius:9999px;font-size:10px;font-weight:900;white-space:nowrap;border:1.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.45);transform:translate(-50%,-50%);">${leg.stepNo}. ${leg.badge} (${leg.cost} ₺)</div>`,
+              iconSize: [0, 0],
+              iconAnchor: [0, 0]
+            });
+            L.marker(mid, { icon: legBadge }).addTo(rGroup);
+          }
+        });
+      } else {
+        L.polyline(poly, {
+          color: '#0f172a',
+          weight: 9,
+          opacity: 0.45
+        }).addTo(rGroup);
+        L.polyline(poly, {
+          color:
+            activeModeId === 'car_ferry' || activeModeId === 'sea_bus' || activeModeId === 'intercity_flight'
+              ? '#0284c7'
+              : '#10b981',
+          weight: 5.5,
+          opacity: 0.98,
+          dashArray: activeModeId === 'intercity_flight' ? '10, 10' : undefined
+        }).addTo(rGroup);
+      }
     }
 
     const makeEndpointPin = (letter, bg) =>
@@ -297,6 +326,7 @@ export default function NavMapCanvas({
     toPoint.district,
     toPoint.province,
     itinerary,
+    hybridMapLegs,
     alternativeRoutes,
     selectedAltId,
     isNavigating,

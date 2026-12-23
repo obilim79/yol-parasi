@@ -84,6 +84,12 @@ import SavedRoutesPanel, {
 } from './components/SavedRoutesPanel';
 import GaragePanel from './components/GaragePanel';
 import RouteAnimationStudio from './components/RouteAnimationStudio';
+import HybridTransitPanel from './components/HybridTransitPanel';
+import {
+  DEFAULT_HYBRID_CONFIG,
+  computeHybridTransitPlan
+} from './utils/hybridPlanner';
+import { getUrbanTransitForCity } from './data/urbanTransitData';
 
 function formatDurationTr(min) {
   const m = Math.max(1, Math.round(min || 0));
@@ -206,6 +212,9 @@ export default function App() {
   const [trafficLevel, setTrafficLevel] = useState('normal');
   const [parkingHours, setParkingHours] = useState(2);
   const [passengers, setPassengers] = useState(1);
+  const [hybridConfig, setHybridConfig] = useState(DEFAULT_HYBRID_CONFIG);
+  const [customUrbanFares, setCustomUrbanFares] = useState({});
+  const [navSourceMode, setNavSourceMode] = useState('standard'); // 'standard' | 'hybrid'
 
   // CANLI TARİFE & FİYAT VERİLERİ
   const [fuelPrices, setFuelPrices] = useState({ ...DEFAULT_FUEL_PRICES });
@@ -602,8 +611,44 @@ export default function App() {
     [calculationResult.options, selectedModeId]
   );
 
+  // 3 ETAPLI HİBRİT & AKTARMALI ŞEHİR İÇİ PLAN (ARAÇ + SOKAK/P+R PARK + METRO/OTOBÜS/VAPUR/MİNİBÜS + YÜRÜ/TAKSİ)
+  const hybridPlan = useMemo(
+    () =>
+      computeHybridTransitPlan({
+        config: hybridConfig,
+        fromPoint,
+        toPoint,
+        totalRoadKm: calculationResult.totalRawKm,
+        vehicle: activeVehicle,
+        fuelPricePerUnit: calculationResult.unitPrice,
+        isRoundTrip,
+        passengers,
+        parkingHours,
+        customFares: customUrbanFares[fromPoint.province] || null,
+        osrmPolyline: osrmData.polyline
+      }),
+    [
+      hybridConfig,
+      fromPoint,
+      toPoint,
+      calculationResult.totalRawKm,
+      calculationResult.unitPrice,
+      activeVehicle,
+      isRoundTrip,
+      passengers,
+      parkingHours,
+      customUrbanFares,
+      osrmData.polyline
+    ]
+  );
+
+  const cityUrbanTransit = useMemo(
+    () => getUrbanTransitForCity(fromPoint.province, fromPoint),
+    [fromPoint]
+  );
+
   // MULTİMODAL NAVİGASYON GÜZERGÂHI & CANLI TAKSİMETRE TELEMETRİSİ
-  const itinerary = useMemo(
+  const standardItinerary = useMemo(
     () =>
       buildMultimodalItinerary({
         modeId: activeOption?.id || 'car_highway',
@@ -646,6 +691,9 @@ export default function App() {
     ]
   );
 
+  const isHybridActive = activeTab === 'hybrid' || (isNavigating && navSourceMode === 'hybrid');
+  const itinerary = isHybridActive ? hybridPlan.itinerary : standardItinerary;
+
   const telemetry = useMemo(
     () => computeLiveTaximeterState(itinerary, currentKm, { includeOwnership: false }),
     [itinerary, currentKm]
@@ -658,7 +706,7 @@ export default function App() {
     setCheckpointToast(null);
     prevCrossedRef.current = 0;
     lastSpokenRef.current = null;
-  }, [selectedModeId, selectedAltId, fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
+  }, [selectedModeId, selectedAltId, navSourceMode, fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
 
   // Gişe / Feribot / Aktarma geçildiğinde anlık bildirim
   useEffect(() => {
@@ -842,7 +890,8 @@ export default function App() {
     setToPoint(fromPoint);
   };
 
-  const startNavigation = () => {
+  const startNavigation = (source = 'standard') => {
+    setNavSourceMode(source);
     setPickMode(null);
     setIsNavigating(true);
     setCurrentKm(0);
@@ -853,7 +902,10 @@ export default function App() {
   const stopNavigation = () => {
     const driven = Number(telemetry.currentKm) || 0;
     const actualCash = Number(telemetry.liveCashTotal) || 0;
-    const plannedTotal = Number(activeOption?.totalCost) || 0;
+    const plannedTotal =
+      navSourceMode === 'hybrid'
+        ? Number(hybridPlan.totalCost) || 0
+        : Number(activeOption?.totalCost) || 0;
 
     setIsNavigating(false);
     setIsSimulating(false);
@@ -1026,7 +1078,8 @@ export default function App() {
         fromPoint={fromPoint}
         toPoint={toPoint}
         itinerary={itinerary}
-        alternativeRoutes={routeAlternatives}
+        hybridMapLegs={isHybridActive ? hybridPlan.mapLegs : null}
+        alternativeRoutes={isHybridActive ? [] : routeAlternatives}
         selectedAltId={selectedAltId}
         onSelectAlternative={(altId) => {
           setSelectedAltId(altId);
@@ -1035,7 +1088,7 @@ export default function App() {
         telemetry={telemetry}
         isNavigating={isNavigating}
         vehicleType={activeVehicle.vehicleType}
-        activeModeId={activeOption?.id || 'car_highway'}
+        activeModeId={isHybridActive ? 'hybrid_custom' : activeOption?.id || 'car_highway'}
         darkMode={darkMode}
         mapStyle={mapStyle}
         onCycleMapStyle={() =>
@@ -1085,7 +1138,7 @@ export default function App() {
       {/* 2. SADE YÜZEN SOL NAVİGASYON PANELİ */}
       {sidebarOpen && (
         <aside
-          className={`fixed top-3 left-3 bottom-3 w-[calc(100vw-24px)] sm:w-[404px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden ${panelBg}`}
+          className={`fixed top-3 left-3 bottom-3 w-[calc(100vw-24px)] sm:w-[412px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden ${panelBg}`}
         >
           {/* ÜST BAŞLIK */}
           <header
@@ -1102,7 +1155,7 @@ export default function App() {
                   Yol Parası
                 </h1>
                 <p className="text-[10px] opacity-65 mt-0.5 truncate">
-                  Canlı Navigasyon · Maliyet &amp; Araç Defteri
+                  Canlı Navigasyon · Hibrit Aktarma &amp; Garaj
                 </p>
               </div>
             </div>
@@ -1144,22 +1197,23 @@ export default function App() {
             </div>
           </header>
 
-          {/* 4 SADE SEKME */}
+          {/* 5 SADE SEKME: ROTA · HİBRİT · ROTALAR · GARAJIM · TARİFELER */}
           <nav
-            className={`grid grid-cols-4 gap-1 p-1.5 border-b shrink-0 ${
+            className={`grid grid-cols-5 gap-1 p-1.5 border-b shrink-0 ${
               darkMode ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-100/80'
             }`}
           >
             {[
               { id: 'route', label: 'Rota', icon: Navigation },
-              { id: 'saved', label: `Rotalar (${savedRoutes.length})`, icon: Bookmark },
+              { id: 'hybrid', label: 'Hibrit', icon: Train },
+              { id: 'saved', label: `Rota (${savedRoutes.length})`, icon: Bookmark },
               {
                 id: 'garage',
                 label: 'Garajım',
                 badge: totalUrgentReminders > 0 ? totalUrgentReminders : null,
                 icon: Car
               },
-              { id: 'prices', label: 'Tarifeler', icon: Tag }
+              { id: 'prices', label: 'Tarife', icon: Tag }
             ].map((t) => {
               const Icon = t.icon;
               const active = activeTab === t.id;
@@ -1168,7 +1222,7 @@ export default function App() {
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
-                  className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
+                  className={`py-2 px-0.5 rounded-xl text-[10px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : darkMode
@@ -1179,7 +1233,7 @@ export default function App() {
                   <Icon className="w-3.5 h-3.5" />
                   <span className="truncate">{t.label}</span>
                   {t.badge && (
-                    <span className="absolute top-1 right-1.5 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                    <span className="absolute top-0.5 right-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
                       {t.badge}
                     </span>
                   )}
@@ -1522,7 +1576,7 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={startNavigation}
+                      onClick={() => startNavigation('standard')}
                       className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition"
                     >
                       <Navigation className="w-4 h-4" />
@@ -1566,6 +1620,32 @@ export default function App() {
                   </div>
                 )}
 
+                {/* HIZLI HİBRİT & AKTARMALI ULAŞIM GEÇİŞ KARTI */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hybrid')}
+                  className={`w-full p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
+                    darkMode
+                      ? 'bg-cyan-950/30 border-cyan-500/35 hover:border-cyan-400'
+                      : 'bg-cyan-50 border-cyan-200 hover:border-cyan-400'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-black text-cyan-400 flex items-center gap-1.5">
+                      <Train className="w-3.5 h-3.5" /> Hibrit &amp; Aktarmalı Planla (3 Etap)
+                    </div>
+                    <div className="text-[10px] opacity-75 truncate mt-0.5">
+                      {hybridPlan.legs[0].badge} → {hybridPlan.legs[1].badge} → {hybridPlan.legs[2].badge}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-black text-emerald-400 tabular-nums">
+                      {hybridPlan.totalCost.toLocaleString('tr-TR')} ₺
+                    </div>
+                    <div className="text-[9px] opacity-70">{hybridPlan.totalDurationMin} dk →</div>
+                  </div>
+                </button>
+
                 {/* HIZLI ROTA ANİMASYONU ÖNİZLEME */}
                 <RouteAnimationStudio
                   compact={true}
@@ -1581,7 +1661,33 @@ export default function App() {
               </>
             )}
 
-            {/* SEKME 2: KAYITLI 10 GÜZERGÂH */}
+            {/* SEKME 2: 3 ETAPLI HİBRİT & AKTARMALI ŞEHİR İÇİ PLANLAYICI */}
+            {activeTab === 'hybrid' && (
+              <HybridTransitPanel
+                config={hybridConfig}
+                plan={hybridPlan}
+                fullCarTotalCost={calculationResult.options[0]?.totalCost || 0}
+                darkMode={darkMode}
+                onChangeConfig={(patch) =>
+                  setHybridConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onStartHybridNavigation={() => startNavigation('hybrid')}
+                onSaveHybridRoute={() => {
+                  const hybridName = `Hibrit: ${fromPoint.district} → ${toPoint.district}`;
+                  handleSaveRoute({
+                    id: `rt_hyb_${Date.now()}`,
+                    name: hybridName,
+                    icon: 'home_work',
+                    from: { ...fromPoint },
+                    to: { ...toPoint },
+                    preferredMode: 'park_and_ride',
+                    createdAt: new Date().toISOString()
+                  });
+                }}
+              />
+            )}
+
+            {/* SEKME 3: KAYITLI 10 GÜZERGÂH */}
             {activeTab === 'saved' && (
               <SavedRoutesPanel
                 routes={savedRoutes}
@@ -1597,7 +1703,7 @@ export default function App() {
               />
             )}
 
-            {/* SEKME 3: GARAJIM + DRIVVO (BAKIM, LASTİK ESKİME PAYI, TAKVİM, HATIRLATMA) */}
+            {/* SEKME 4: GARAJIM + DRIVVO (BAKIM, LASTİK ESKİME PAYI, TAKVİM, HATIRLATMA) */}
             {activeTab === 'garage' && (
               <GaragePanel
                 vehicles={vehicles}
@@ -1611,14 +1717,14 @@ export default function App() {
               />
             )}
 
-            {/* SEKME 4: CANLI TARİFELER */}
+            {/* SEKME 5: CANLI TARİFELER + ŞEHİR İÇİ METRO/OTOBÜS/VAPUR/MİNİBÜS HATLARI */}
             {activeTab === 'prices' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h2 className="text-sm font-black">Canlı Tarifeler</h2>
+                    <h2 className="text-sm font-black">Tarifeler &amp; Hatlar ({fromPoint.province})</h2>
                     <p className="text-[11px] opacity-65">
-                      {fromPoint.province} akaryakıt, EV şarj &amp; KGM gişeleri
+                      Akaryakıt, KGM gişe, metro/otobüs/vapur/minibüs sefer &amp; indi-bindi
                     </p>
                   </div>
                   <button
@@ -1631,6 +1737,143 @@ export default function App() {
                   </button>
                 </div>
 
+                {/* ŞEHİR İÇİ TOPLU TAŞIMA İNDİ-BİNDİ & AKTARMA TARİFELERİ (DÜZENLENEBİLİR) */}
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-cyan-400 flex items-center gap-1.5">
+                      <Train className="w-3.5 h-3.5" /> {cityUrbanTransit.cardName} &amp; İndi-Bindi Tarifeleri
+                    </span>
+                  </div>
+                  <div className="text-[10px] opacity-75">{cityUrbanTransit.transferRule}</div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      ['metroFull', 'Metro / Raylı Tam (₺)'],
+                      ['busFull', 'Belediye Otobüs Tam (₺)'],
+                      ['transfer1', '1. Aktarma Ücreti (₺)'],
+                      ['ferryFull', 'Vapur / Deniz (₺)'],
+                      ['minibusShort', 'Minibüs İndi-Bindi (₺)'],
+                      ['taxiMinFare', 'Taksi İndi-Bindi Min. (₺)']
+                    ].map(([fKey, label]) => {
+                      const val =
+                        customUrbanFares[fromPoint.province]?.[fKey] ??
+                        cityUrbanTransit.fares[fKey] ??
+                        0;
+                      return (
+                        <div key={fKey}>
+                          <label className="text-[10px] opacity-65 block mb-0.5">{label}</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={val}
+                            onChange={(e) => {
+                              const num = Number(e.target.value) || 0;
+                              setCustomUrbanFares((prev) => ({
+                                ...prev,
+                                [fromPoint.province]: {
+                                  ...(prev[fromPoint.province] || {}),
+                                  [fKey]: num
+                                }
+                              }));
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black tabular-nums border outline-none ${
+                              darkMode ? 'bg-slate-900 border-slate-700 text-cyan-300' : 'bg-white border-slate-300'
+                            }`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* METRO / OTOBÜS / VAPUR / MİNİBÜS HAT & SEFER SIKLIĞI LİSTELERİ */}
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-3 ${
+                    darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="text-xs font-black text-emerald-400">
+                    {fromPoint.province} Metro, Otobüs, Vapur &amp; Minibüs Hatları
+                  </div>
+
+                  {/* Metro & Raylı */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-400">
+                      Metro / Tramvay / Raylı Hatlar
+                    </div>
+                    {cityUrbanTransit.metroLines.map((l) => (
+                      <div key={l.code} className="text-[11px] flex items-center justify-between gap-2 py-1 border-b border-slate-800/50 last:border-b-0">
+                        <div className="min-w-0">
+                          <span className="font-black text-cyan-300 mr-1.5">{l.code}</span>
+                          <span className="opacity-85">{l.name}</span>
+                          <div className="text-[9px] opacity-60">Her {l.freqMin} dk · {l.hours}</div>
+                        </div>
+                        <span className="font-black text-emerald-400 shrink-0 tabular-nums">{l.fare} ₺</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Otobüs Hatları */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-sky-400">
+                      Belediye Otobüs Seferleri
+                    </div>
+                    {cityUrbanTransit.busLines.map((l) => (
+                      <div key={l.code} className="text-[11px] flex items-center justify-between gap-2 py-1 border-b border-slate-800/50 last:border-b-0">
+                        <div className="min-w-0">
+                          <span className="font-black text-sky-300 mr-1.5">{l.code}</span>
+                          <span className="opacity-85">{l.name}</span>
+                          <div className="text-[9px] opacity-60">Her {l.freqMin} dk · {l.hours}</div>
+                        </div>
+                        <span className="font-black text-emerald-400 shrink-0 tabular-nums">{l.fare} ₺</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Vapur Hatları */}
+                  {cityUrbanTransit.ferryLines.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-blue-400">
+                        Vapur &amp; Deniz Hatları
+                      </div>
+                      {cityUrbanTransit.ferryLines.map((l) => (
+                        <div key={l.code} className="text-[11px] flex items-center justify-between gap-2 py-1 border-b border-slate-800/50 last:border-b-0">
+                          <div className="min-w-0">
+                            <span className="font-black text-blue-300 mr-1.5">{l.code}</span>
+                            <span className="opacity-85">{l.name}</span>
+                            <div className="text-[9px] opacity-60">Her {l.freqMin} dk · {l.hours}</div>
+                          </div>
+                          <span className="font-black text-emerald-400 shrink-0 tabular-nums">{l.fare} ₺</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Minibüs / Dolmuş Hatları */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-400">
+                      Minibüs / Dolmuş Hatları (İndi-Bindi)
+                    </div>
+                    {cityUrbanTransit.minibusLines.map((l) => (
+                      <div key={l.code} className="text-[11px] flex items-center justify-between gap-2 py-1 border-b border-slate-800/50 last:border-b-0">
+                        <div className="min-w-0">
+                          <span className="font-black text-amber-300 mr-1.5">{l.code}</span>
+                          <span className="opacity-85">{l.name}</span>
+                          <div className="text-[9px] opacity-60">Her {l.freqMin} dk · {l.hours}</div>
+                        </div>
+                        <span className="font-black text-amber-400 shrink-0 tabular-nums">
+                          {l.shortFare}–{l.longFare} ₺
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* AKARYAKIT & EV */}
                 <div
                   className={`p-3.5 rounded-2xl border space-y-2.5 ${
                     darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
@@ -1664,6 +1907,7 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* KGM GİŞELER */}
                 <div
                   className={`p-3.5 rounded-2xl border space-y-2 ${
                     darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
@@ -1716,7 +1960,11 @@ export default function App() {
                     : 'Hedefe Yaklaşıldı'}
                 </span>
                 <span>•</span>
-                <span className="truncate">{selectedRouteAlt?.label || activeOption?.shortLabel}</span>
+                <span className="truncate">
+                  {navSourceMode === 'hybrid'
+                    ? hybridPlan.itinerary.modeLabel
+                    : selectedRouteAlt?.label || activeOption?.shortLabel}
+                </span>
               </div>
               <div className="text-sm font-black truncate mt-0.5">
                 {telemetry.currentStep?.title || 'Yola Çıkın'}
@@ -1769,7 +2017,12 @@ export default function App() {
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
                   <span>Gerçekleşen Maliyet</span>
                   <span className="text-slate-400 font-bold">
-                    · Tahmin: {(activeOption?.totalCost || 0).toLocaleString('tr-TR')} ₺
+                    · Tahmin:{' '}
+                    {(navSourceMode === 'hybrid'
+                      ? hybridPlan.totalCost
+                      : activeOption?.totalCost || 0
+                    ).toLocaleString('tr-TR')}{' '}
+                    ₺
                   </span>
                 </div>
                 <div className="text-3xl font-black tabular-nums text-emerald-400 leading-tight">
