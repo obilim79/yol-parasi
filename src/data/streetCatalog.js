@@ -98,17 +98,21 @@ export function getStreetsForNeighborhood(province, district, neighborhood) {
 export function formatStreetPointLabel(pt) {
   if (!pt) return '';
   const parts = [];
+  if (pt.poiName) {
+    parts.push(pt.poiName);
+  }
   if (pt.street) {
-    parts.push(pt.houseNumber ? `${pt.street} No:${pt.houseNumber}` : pt.street);
+    const hasNo = /\bno\s*:/i.test(pt.street);
+    const streetText =
+      pt.houseNumber && !hasNo ? `${pt.street} No:${pt.houseNumber}` : pt.street;
+    if (!pt.poiName || !pt.poiName.toLowerCase().includes(streetText.toLowerCase())) {
+      parts.push(streetText);
+    }
   }
   if (pt.neighborhood) {
-    const normStreet = String(pt.street || '').toLowerCase();
+    const normJoined = parts.join(' ').toLowerCase();
     const normNeigh = String(pt.neighborhood || '').toLowerCase();
-    if (!normStreet || !normNeigh.includes(normStreet.split(' ')[0])) {
-      parts.push(pt.neighborhood);
-    } else if (!pt.street) {
-      parts.push(pt.neighborhood);
-    } else if (!normStreet.includes(normNeigh.split(' ')[0])) {
+    if (!normJoined || !normJoined.includes(normNeigh.split('/')[0].trim())) {
       parts.push(pt.neighborhood);
     }
   }
@@ -119,8 +123,12 @@ export function formatStreetPointLabel(pt) {
 
 export function formatShortStreetLabel(pt) {
   if (!pt) return '';
+  if (pt.poiName) {
+    return `${pt.poiName}, ${pt.neighborhood || pt.district}`;
+  }
   if (pt.street) {
-    return `${pt.street}${pt.houseNumber ? ` No:${pt.houseNumber}` : ''}, ${pt.neighborhood || pt.district}`;
+    const hasNo = /\bno\s*:/i.test(pt.street);
+    return `${pt.street}${pt.houseNumber && !hasNo ? ` No:${pt.houseNumber}` : ''}, ${pt.neighborhood || pt.district}`;
   }
   return `${pt.neighborhood || pt.district}, ${pt.province}`;
 }

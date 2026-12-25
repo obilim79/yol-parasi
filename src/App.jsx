@@ -321,13 +321,13 @@ export default function App() {
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
 
-  const showToast = useCallback((type, text) => {
-    setToastMsg({ type, text });
+  const showToast = useCallback((type, text, action = null) => {
+    setToastMsg({ type, text, action });
   }, []);
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = setTimeout(() => setToastMsg(null), 5000);
+    const t = setTimeout(() => setToastMsg(null), toastMsg.action ? 10000 : 5500);
     return () => clearTimeout(t);
   }, [toastMsg]);
 
@@ -1012,23 +1012,38 @@ export default function App() {
       const handleGpsError = (err) => {
         if (err?.code === 1) {
           stopRealGpsTracking();
-          const rawMsg = String(err?.message || '').toLowerCase();
+          const rawMsg = String(err?.message || '');
+          const lowMsg = rawMsg.toLowerCase();
           const inIframe =
             typeof window !== 'undefined' && window.self !== window.top;
+          const isStandalone =
+            typeof window !== 'undefined' &&
+            (window.navigator?.standalone === true ||
+              window.matchMedia?.('(display-mode: standalone)')?.matches);
+
           if (
-            rawMsg.includes('permissions policy') ||
-            rawMsg.includes('disabled in this document') ||
-            rawMsg.includes('disallowed') ||
+            lowMsg.includes('permissions policy') ||
+            lowMsg.includes('disabled in this document') ||
+            lowMsg.includes('disallowed') ||
             inIframe
           ) {
             showToast(
               'warn',
-              "Önizleme penceresi (iframe) GPS'i engelliyor! Canlı GPS için uygulamayı doğrudan Safari/Chrome'da yeni sekmede açın."
+              `Önizleme çerçevesi (iframe) GPS'i engelliyor (${rawMsg || 'Permissions-Policy'}). Canlı GPS için sayfayı doğrudan Safari/Chrome'da yeni sekmede açın.`,
+              {
+                label: 'Yeni Sekmede Aç',
+                onClick: () => window.open(window.location.href, '_blank', 'noopener,noreferrer')
+              }
+            );
+          } else if (isStandalone) {
+            showToast(
+              'warn',
+              `Ana Ekran Web Uygulamasında iOS konum iznini reddetti (${rawMsg || 'code:1'}). iPhone: Ayarlar → Gizlilik ve Güvenlik → Konum Servisleri → Safari Web Siteleri → Uygulamayı Kullanırken + Tam Konum AÇIK yapın veya doğrudan Safari'de açın.`
             );
           } else {
             showToast(
               'warn',
-              `Konum erişimi engellendi (${err.message || 'İzin reddedildi'}). iPhone: Safari adres çubuğunda "aA" → Web Sitesi Ayarları → Konum: İzin Ver ve Ayarlar → Gizlilik → Konum Servisleri → Safari Web Siteleri.`
+              `Tarayıcı konum iznini reddetti (Kod:${err.code} · ${rawMsg || 'İzin yok'} · ${window.location.protocol}). iPhone Safari'de adres çubuğu "aA" → Web Sitesi Ayarları → Konum: İzin Ver.`
             );
           }
           return;
@@ -1037,7 +1052,7 @@ export default function App() {
         if (gpsStageRef.current === 'high') {
           showToast(
             'info',
-            'Uydu sinyali zayıf — Wi-Fi/Ağ destekli canlı GPS ile yeniden bağlanılıyor...'
+            `Uydu sinyali bekleniyor (${err?.message || 'zayıf sinyal'}) — Wi-Fi/Ağ destekli canlı GPS ile bağlanılıyor...`
           );
           startGpsWatchWithOptions(false);
         } else {
@@ -1048,12 +1063,25 @@ export default function App() {
         }
       };
 
-      gpsWatchRef.current = navigator.geolocation.watchPosition(
-        handleGpsSuccess,
+      const opts = highAccuracy
+        ? { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+        : { enableHighAccuracy: false, timeout: 30000, maximumAge: 15000 };
+
+      // iOS Safari & Ana Ekran PWA uyumluluğu: önce senkron getCurrentPosition ile izin/kilidi uyandır,
+      // ardından kesintisiz watchPosition ile sürekli canlı takip et!
+      navigator.geolocation.getCurrentPosition(
+        (firstPos) => {
+          handleGpsSuccess(firstPos);
+          if (gpsWatchRef.current === null && navigator.geolocation) {
+            gpsWatchRef.current = navigator.geolocation.watchPosition(
+              handleGpsSuccess,
+              handleGpsError,
+              opts
+            );
+          }
+        },
         handleGpsError,
-        highAccuracy
-          ? { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
-          : { enableHighAccuracy: false, timeout: 30000, maximumAge: 15000 }
+        opts
       );
     },
     [stopRealGpsTracking, showToast]
@@ -1072,7 +1100,7 @@ export default function App() {
     if (typeof window !== 'undefined' && !window.isSecureContext) {
       showToast(
         'warn',
-        'Tarayıcı güvenliği gereği Gerçek GPS yalnızca HTTPS (güvenli bağlantı) üzerinden çalışır.'
+        `Güvensiz HTTP bağlantısında (${window.location.origin}) iOS/Chrome GPS'e izin vermez — HTTPS adresi gerekir.`
       );
       return;
     }
@@ -1083,8 +1111,7 @@ export default function App() {
     prevGpsFixRef.current = null;
     showToast('info', 'Canlı GPS uydusu bağlanıyor... Lütfen konum iznini onaylayın.');
 
-    // KRİTİK (iOS Safari): watchPosition doğrudan tıklama olayında SENKRON çağrılmalı!
-    // Öncesinde 'await' kullanmak iOS Safari'de kullanıcı etkileşimini (user gesture) düşürür.
+    // KRİTİK (iOS Safari): Geolocation doğrudan tıklama olayında SENKRON çağrılmalı!
     startGpsWatchWithOptions(true);
 
     // Sürüş sırasında ekran kapanmasın (arkaplanda, GPS çağrısını engellemeden)
@@ -1447,6 +1474,15 @@ export default function App() {
           }`}
         >
           <span className="flex-1">{toastMsg.text}</span>
+          {toastMsg.action && (
+            <button
+              type="button"
+              onClick={toastMsg.action.onClick}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black shrink-0"
+            >
+              {toastMsg.action.label}
+            </button>
+          )}
           <button type="button" onClick={() => setToastMsg(null)} className="opacity-70 hover:opacity-100">
             <X className="w-3.5 h-3.5" />
           </button>

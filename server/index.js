@@ -101,12 +101,14 @@ app.get('/api/prices/transit', async (req, res) => {
   }
 });
 
-// Live Location Autocomplete (Turkey)
+// Live Location & POI Autocomplete (Turkey — ArcGIS + Photon + Nominatim)
 app.get('/api/geo/search', async (req, res) => {
   try {
     const q = String(req.query.q || '');
-    const limit = Math.min(10, Math.max(1, Number(req.query.limit || 7)));
-    const results = await searchTurkeyLocations(q, limit);
+    const limit = Math.min(10, Math.max(1, Number(req.query.limit || 8)));
+    const lat = req.query.lat !== undefined ? Number(req.query.lat) : null;
+    const lng = req.query.lng !== undefined ? Number(req.query.lng) : null;
+    const results = await searchTurkeyLocations(q, limit, lat, lng);
     res.json({ query: q, results });
   } catch (err) {
     res.status(500).json({ error: 'Konum araması başarısız', detail: err.message, results: [] });

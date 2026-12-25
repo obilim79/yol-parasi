@@ -147,28 +147,221 @@ async function fetchJson(url, timeoutMs = 8000) {
   }
 }
 
-// ============================================================================
-// 1. CANLI ADRES / SOKAK / CADDE OTOMATİK DOLDURMA (AUTOCOMPLETE)
-// ============================================================================
-export async function searchTurkeyLocations(query, limit = 8) {
-  const q = String(query || '').trim();
-  if (q.length < 2) return [];
+function normalizeTurkishGeoQuery(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/(\d+)\.\s*([a-zA-ZçğıöşüÇĞİÖŞÜ])/g, '$1. $2')
+    .replace(/\bmah\.?(?=\s|,|$)/gi, 'Mahallesi')
+    .replace(/\bcad\.?(?=\s|,|$)/gi, 'Caddesi')
+    .replace(/\bsk\.?(?=\s|,|$)/gi, 'Sokak')
+    .replace(/\bsok\.?(?=\s|,|$)/gi, 'Sokak')
+    .replace(/\bblv\.?(?=\s|,|$)/gi, 'Bulvarı')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const cacheKey = `search:${q.toLowerCase()}:${limit}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+function parseArcgisCandidate(c) {
+  const attr = c.attributes || {};
+  const lat = Number(parseFloat(c.location?.y).toFixed(6));
+  const lng = Number(parseFloat(c.location?.x).toFixed(6));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
 
-  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=tr&accept-language=tr&limit=${limit}&q=${encodeURIComponent(
-    q
-  )}`;
+  const addrStr = attr.Match_addr || c.address || '';
+  const province =
+    matchTurkishProvince(attr.Region || attr.Subregion || attr.City, addrStr) || 'İstanbul';
+  const districtRaw =
+    (attr.Subregion && normalizeTr(attr.Subregion) !== normalizeTr(province) ? attr.Subregion : null) ||
+    (attr.City && normalizeTr(attr.City) !== normalizeTr(province) ? attr.City : null) ||
+    'Merkez';
+  const district = String(districtRaw).replace(/\s+İlçesi$/i, '').trim();
 
-  const data = await fetchJson(url, 8000);
-  const results = Array.isArray(data) ? data.map(extractAddressParts) : [];
-  return setCached(cacheKey, results);
+  const neighborhood = String(
+    attr.Nbrhd ||
+      (attr.City && normalizeTr(attr.City) !== normalizeTr(district) && normalizeTr(attr.City) !== normalizeTr(province)
+        ? attr.City
+        : '') ||
+      `${district} Merkez`
+  ).trim();
+
+  const placeName = String(attr.PlaceName || '').trim();
+  const stRaw = String(attr.StName || '').trim();
+  const houseNumber = String(attr.AddNum || '').trim();
+
+  // ArcGIS bazen "24." gibi sadece sayı döndürür, Match_addr içinde "24. Sokak" geçer
+  let street = stRaw;
+  if (street && /^\d+\.?$/.test(street) && addrStr) {
+    const m = addrStr.match(new RegExp(`(${street.replace('.', '\\.')}\\s*(?:Sokak|Sk\\.?|Caddesi|Cad\\.?|Bulvarı))`, 'i'));
+    if (m) street = m[1];
+  }
+  if (!street && !placeName && addrStr) {
+    const parts = addrStr.split(',').map((s) => s.trim());
+    const foundSt = parts.find((p) => /(sokak|caddesi|cad\.|bulvar|sk\.|yolu)/i.test(p));
+    if (foundSt) street = foundSt;
+  }
+
+  const isPoi = Boolean(placeName);
+  const fullStreet = street ? `${street}${houseNumber ? ` No:${houseNumber}` : ''}`.trim() : '';
+  const primaryTitle = placeName
+    ? `${placeName}${neighborhood ? ` (${neighborhood})` : ''}`
+    : fullStreet
+    ? `${fullStreet}, ${neighborhood}`
+    : neighborhood;
+
+  return {
+    id: `arc_${lat}_${lng}_${primaryTitle}`,
+    label: addrStr || `${primaryTitle}, ${district}, ${province}`,
+    shortLabel: `${primaryTitle} — ${district}, ${province}`,
+    province,
+    district,
+    neighborhood,
+    street: fullStreet || placeName,
+    houseNumber,
+    poiName: placeName,
+    poiType: String(attr.Type || '').trim(),
+    isPoi,
+    isStreet: Boolean(fullStreet),
+    lat,
+    lng,
+    category: attr.Type || (isPoi ? 'poi' : fullStreet ? 'street' : 'place')
+  };
+}
+
+function parsePhotonFeature(feat) {
+  const props = feat?.properties || {};
+  const coords = feat?.geometry?.coordinates || [];
+  const lng = Number(parseFloat(coords[0]).toFixed(6));
+  const lat = Number(parseFloat(coords[1]).toFixed(6));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < 35.5 || lat > 42.5 || lng < 25.5 || lng > 45.2) return null;
+
+  const province =
+    matchTurkishProvince(props.state || props.county || props.city, `${props.state || ''},${props.city || ''}`) ||
+    'İstanbul';
+  const district = String(
+    (props.county && normalizeTr(props.county) !== normalizeTr(province) ? props.county : null) ||
+      (props.city && normalizeTr(props.city) !== normalizeTr(province) ? props.city : null) ||
+      'Merkez'
+  )
+    .replace(/\s+İlçesi$/i, '')
+    .trim();
+  const neighborhood = String(props.district || props.locality || `${district} Merkez`).trim();
+  const houseNumber = String(props.housenumber || '').trim();
+  const streetBase = String(props.street || '').trim();
+  const street = streetBase ? `${streetBase}${houseNumber ? ` No:${houseNumber}` : ''}`.trim() : '';
+  const poiName =
+    props.name && normalizeTr(props.name) !== normalizeTr(streetBase) && normalizeTr(props.name) !== normalizeTr(neighborhood)
+      ? String(props.name).trim()
+      : '';
+  const isPoi = Boolean(poiName);
+
+  const primaryTitle = poiName
+    ? `${poiName}${street ? `, ${street}` : neighborhood ? ` (${neighborhood})` : ''}`
+    : street
+    ? `${street}, ${neighborhood}`
+    : props.name || neighborhood;
+
+  return {
+    id: `pho_${props.osm_id || `${lat}_${lng}`}`,
+    label: [poiName, street, neighborhood, district, province].filter(Boolean).join(', '),
+    shortLabel: `${primaryTitle} — ${district}, ${province}`,
+    province,
+    district,
+    neighborhood,
+    street: street || poiName,
+    houseNumber,
+    poiName,
+    poiType: String(props.osm_value || '').trim(),
+    isPoi,
+    isStreet: Boolean(street),
+    lat,
+    lng,
+    category: props.osm_value || 'place'
+  };
 }
 
 // ============================================================================
-// 2. GPS KOORDİNATINDAN TERS GEOCODING (SOKAK / CADDE / MAHALLE / İLÇE / İL)
+// 1. CANLI ADRES / SOKAK / CADDE / POI OTOMATİK DOLDURMA (ARCGIS + PHOTON + NOMINATIM)
+// ============================================================================
+export async function searchTurkeyLocations(query, limit = 8, biasLat = null, biasLng = null) {
+  const rawQ = String(query || '').trim();
+  if (rawQ.length < 2) return [];
+
+  const q = normalizeTurkishGeoQuery(rawQ);
+  const cacheKey = `search3:${q.toLowerCase()}:${limit}:${biasLat ? Number(biasLat).toFixed(2) : ''}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  const arcgisParams = new URLSearchParams({
+    SingleLine: q,
+    countryCode: 'TUR',
+    f: 'json',
+    langCode: 'TR',
+    outFields: 'Match_addr,StName,AddNum,Nbrhd,City,Subregion,Region,PlaceName,Type',
+    maxLocations: String(Math.min(8, limit))
+  });
+  if (Number.isFinite(Number(biasLat)) && Number.isFinite(Number(biasLng))) {
+    arcgisParams.set('location', `${biasLng},${biasLat}`);
+  }
+
+  const photonParams = new URLSearchParams({
+    q,
+    limit: String(Math.min(8, limit)),
+    bbox: '25.5,35.8,45.0,42.3'
+  });
+  if (Number.isFinite(Number(biasLat)) && Number.isFinite(Number(biasLng))) {
+    photonParams.set('lat', String(biasLat));
+    photonParams.set('lon', String(biasLng));
+  }
+
+  const [arcRes, phoRes, nomRes] = await Promise.allSettled([
+    fetchJson(
+      `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?${arcgisParams.toString()}`,
+      5500
+    ),
+    fetchJson(`https://photon.komoot.io/api/?${photonParams.toString()}`, 5000),
+    fetchJson(
+      `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=tr&accept-language=tr&limit=${limit}&q=${encodeURIComponent(
+        q
+      )}`,
+      5500
+    )
+  ]);
+
+  const combined = [];
+  if (arcRes.status === 'fulfilled' && Array.isArray(arcRes.value?.candidates)) {
+    for (const c of arcRes.value.candidates) {
+      const parsed = parseArcgisCandidate(c);
+      if (parsed) combined.push(parsed);
+    }
+  }
+  if (phoRes.status === 'fulfilled' && Array.isArray(phoRes.value?.features)) {
+    for (const f of phoRes.value.features) {
+      const parsed = parsePhotonFeature(f);
+      if (parsed) combined.push(parsed);
+    }
+  }
+  if (nomRes.status === 'fulfilled' && Array.isArray(nomRes.value)) {
+    for (const item of nomRes.value) {
+      combined.push(extractAddressParts(item));
+    }
+  }
+
+  const deduped = [];
+  const seen = new Set();
+  for (const item of combined) {
+    const key = `${normalizeTr(item.shortLabel)}_${item.lat.toFixed(3)}_${item.lng.toFixed(3)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(item);
+    }
+    if (deduped.length >= limit) break;
+  }
+
+  return setCached(cacheKey, deduped);
+}
+
+// ============================================================================
+// 2. GPS KOORDİNATINDAN TERS GEOCODING (ARCGIS + NOMINATIM ZOOM=18)
 // ============================================================================
 export async function reverseGeocodeTurkey(lat, lng) {
   const nLat = Number(lat);
@@ -177,9 +370,57 @@ export async function reverseGeocodeTurkey(lat, lng) {
     throw new Error('Geçersiz GPS koordinatları');
   }
 
-  const cacheKey = `rev18:${nLat.toFixed(5)},${nLng.toFixed(5)}`;
+  const cacheKey = `rev18v2:${nLat.toFixed(5)},${nLng.toFixed(5)}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
+
+  // 1. Önce hızlı & sokak/kapı-no hassas ArcGIS Reverse Geocoder
+  try {
+    const arcUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${nLng},${nLat}&f=json&langCode=TR`;
+    const arcData = await fetchJson(arcUrl, 5000);
+    if (arcData?.address) {
+      const a = arcData.address;
+      const province = matchTurkishProvince(a.Region || a.Subregion || a.City, a.Match_addr) || 'İstanbul';
+      const district = String(
+        (a.Subregion && normalizeTr(a.Subregion) !== normalizeTr(province) ? a.Subregion : null) ||
+          a.District ||
+          a.City ||
+          'Merkez'
+      ).trim();
+      const neighborhood = String(
+        a.Neighborhood ||
+          (a.City && normalizeTr(a.City) !== normalizeTr(district) && normalizeTr(a.City) !== normalizeTr(province)
+            ? a.City
+            : '') ||
+          `${district} Merkez`
+      ).trim();
+      const houseNumber = String(a.AddNum || '').trim();
+      const rawAddr = String(a.Address || a.ShortLabel || '').trim();
+      const streetClean = houseNumber
+        ? rawAddr.replace(new RegExp(`\\s+${houseNumber}$`), '').trim()
+        : rawAddr;
+      const street = streetClean
+        ? `${streetClean}${houseNumber ? ` No:${houseNumber}` : ''}`.trim()
+        : '';
+      const parsed = {
+        id: `arcrev_${nLat}_${nLng}`,
+        label: a.Match_addr || `${street}, ${neighborhood}, ${district}, ${province}`,
+        shortLabel: `${street ? `${street}, ` : ''}${neighborhood} — ${district}, ${province}`,
+        province,
+        district,
+        neighborhood,
+        street,
+        houseNumber,
+        poiName: String(a.PlaceName || '').trim(),
+        isStreet: Boolean(street),
+        lat: Number(nLat.toFixed(6)),
+        lng: Number(nLng.toFixed(6))
+      };
+      return setCached(cacheKey, parsed);
+    }
+  } catch {
+    // Nominatim fallback
+  }
 
   const url = `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&accept-language=tr&zoom=18&lat=${nLat}&lon=${nLng}`;
   const data = await fetchJson(url, 8000);
