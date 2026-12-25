@@ -44,7 +44,9 @@ import {
   ExternalLink,
   Route,
   CheckCircle2,
-  Wrench
+  Wrench,
+  MapPin,
+  Star
 } from 'lucide-react';
 import {
   DEFAULT_FUEL_PRICES,
@@ -60,6 +62,8 @@ import {
   persistActiveVehicleId,
   loadSavedRoutes,
   persistSavedRoutes,
+  loadSavedAddresses,
+  persistSavedAddresses,
   computeVehicleDrivvoAnalytics
 } from './utils/storage';
 import {
@@ -84,6 +88,7 @@ import SavedRoutesPanel, {
   getRouteIconBadgeClass
 } from './components/SavedRoutesPanel';
 import GaragePanel from './components/GaragePanel';
+import MyAddressesPanel from './components/MyAddressesPanel';
 import RouteAnimationStudio from './components/RouteAnimationStudio';
 import AlternativeRoutesPanel from './components/AlternativeRoutesPanel';
 import {
@@ -209,6 +214,13 @@ export default function App() {
   useEffect(() => {
     persistSavedRoutes(savedRoutes);
   }, [savedRoutes]);
+
+  // ADRESLERİM (EV ADRESİM, İŞ ADRESİM, FAVORİ & KAYITLI ADRESLER)
+  const [savedAddresses, setSavedAddresses] = useState(() => loadSavedAddresses());
+
+  useEffect(() => {
+    persistSavedAddresses(savedAddresses);
+  }, [savedAddresses]);
 
   // HIZLI YOLCULUK AYARLARI
   const [selectedModeId, setSelectedModeId] = useState('car_highway');
@@ -999,12 +1011,26 @@ export default function App() {
 
       const handleGpsError = (err) => {
         if (err?.code === 1) {
-          // Kullanıcı konum iznini açıkça reddetti
           stopRealGpsTracking();
-          showToast(
-            'warn',
-            'Konum izni kapalı! iPhone: Ayarlar → Safari → Konum (İzin Ver) · Android: Site Ayarları → Konum.'
-          );
+          const rawMsg = String(err?.message || '').toLowerCase();
+          const inIframe =
+            typeof window !== 'undefined' && window.self !== window.top;
+          if (
+            rawMsg.includes('permissions policy') ||
+            rawMsg.includes('disabled in this document') ||
+            rawMsg.includes('disallowed') ||
+            inIframe
+          ) {
+            showToast(
+              'warn',
+              "Önizleme penceresi (iframe) GPS'i engelliyor! Canlı GPS için uygulamayı doğrudan Safari/Chrome'da yeni sekmede açın."
+            );
+          } else {
+            showToast(
+              'warn',
+              `Konum erişimi engellendi (${err.message || 'İzin reddedildi'}). iPhone: Safari adres çubuğunda "aA" → Web Sitesi Ayarları → Konum: İzin Ver ve Ayarlar → Gizlilik → Konum Servisleri → Safari Web Siteleri.`
+            );
+          }
           return;
         }
         // Geçici uydu gecikmesi (code 2 veya 3): GPS'i kapatma, Wi-Fi/baz istasyonu destekli moda geç!
@@ -1033,7 +1059,7 @@ export default function App() {
     [stopRealGpsTracking, showToast]
   );
 
-  const toggleRealGpsTracking = async () => {
+  const toggleRealGpsTracking = () => {
     if (isRealGpsTracking) {
       stopRealGpsTracking();
       showToast('info', 'Canlı GPS durduruldu.');
@@ -1057,16 +1083,21 @@ export default function App() {
     prevGpsFixRef.current = null;
     showToast('info', 'Canlı GPS uydusu bağlanıyor... Lütfen konum iznini onaylayın.');
 
-    // Sürüş sırasında ekran kapanmasın (destekleyen telefonlarda Screen Wake Lock)
-    try {
-      if (navigator.wakeLock?.request) {
-        wakeLockRef.current = await navigator.wakeLock.request('screen');
-      }
-    } catch {
-      // ignore unsupported wakeLock
-    }
-
+    // KRİTİK (iOS Safari): watchPosition doğrudan tıklama olayında SENKRON çağrılmalı!
+    // Öncesinde 'await' kullanmak iOS Safari'de kullanıcı etkileşimini (user gesture) düşürür.
     startGpsWatchWithOptions(true);
+
+    // Sürüş sırasında ekran kapanmasın (arkaplanda, GPS çağrısını engellemeden)
+    if (navigator.wakeLock?.request) {
+      navigator.wakeLock
+        .request('screen')
+        .then((wl) => {
+          wakeLockRef.current = wl;
+        })
+        .catch(() => {
+          // ignore unsupported wakeLock
+        });
+    }
   };
 
   // Haritadan Tıklama veya Pin Sürükleme ile Konum Güncelleme
@@ -1211,6 +1242,72 @@ export default function App() {
 
   const handleDeleteSavedRoute = (id) => {
     setSavedRoutes((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  // ADRESLERİM İŞLEMLERİ (EV / İŞ / FAVORİ ADRESLER ↔ HAZIR ROTALAR ENTEGRASYONU)
+  const handleSaveAddress = (newAddr) => {
+    setSavedAddresses((prev) => [...prev, newAddr]);
+    showToast('ok', `"${newAddr.name}" adreslerinize kaydedildi.`);
+  };
+
+  const handleUpdateAddress = (id, patch) => {
+    setSavedAddresses((prev) => {
+      const next = prev.map((a) => (a.id === id ? { ...a, ...patch } : a));
+      // Ev Adresim veya İş Adresim güncellenirse Hazır Rotalardaki "Ev → İş" rotasını da otomatik güncelle!
+      if ((id === 'addr_home' || id === 'addr_work') && patch.point) {
+        const homePt = id === 'addr_home' ? patch.point : next.find((a) => a.id === 'addr_home')?.point;
+        const workPt = id === 'addr_work' ? patch.point : next.find((a) => a.id === 'addr_work')?.point;
+        if (homePt && workPt) {
+          setSavedRoutes((prevRoutes) =>
+            prevRoutes.map((rt) =>
+              rt.id === 'route_default_home_work' || rt.name === 'Ev → İş'
+                ? { ...rt, from: { ...homePt }, to: { ...workPt } }
+                : rt
+            )
+          );
+        }
+      }
+      return next;
+    });
+    showToast('ok', 'Adres güncellendi (Hazır Rotalar ile senkronize edildi).');
+  };
+
+  const handleDeleteAddress = (id) => {
+    if (id === 'addr_home' || id === 'addr_work') return;
+    setSavedAddresses((prev) => prev.filter((a) => a.id !== id));
+    showToast('info', 'Kayıtlı adres silindi.');
+  };
+
+  const handleToggleFavoriteAddress = (id) => {
+    setSavedAddresses((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, isFavorite: !a.isFavorite } : a))
+    );
+  };
+
+  const handleLaunchAddressPairRoute = (addrFrom, addrTo, label) => {
+    if (!addrFrom?.point || !addrTo?.point) return;
+    setFromPoint({ ...addrFrom.point });
+    setToPoint({ ...addrTo.point });
+    setActiveTab('route');
+    showToast('ok', `"${label || `${addrFrom.name} → ${addrTo.name}`}" rotası yüklendi.`);
+  };
+
+  const handleAddAddressPairToReadyRoutes = (addrFrom, addrTo) => {
+    if (!addrFrom?.point || !addrTo?.point) return;
+    if (savedRoutes.length >= MAX_SAVED_ROUTES) {
+      showToast('warn', `En fazla ${MAX_SAVED_ROUTES} hazır rota kaydedebilirsiniz.`);
+      return;
+    }
+    const cleanName = `${addrFrom.name.replace(' Adresim', '')} → ${addrTo.name.replace(' Adresim', '')}`;
+    handleSaveRoute({
+      id: `rt_fav_${Date.now()}`,
+      name: cleanName,
+      icon: addrTo.type === 'work' ? 'home_work' : addrTo.type || 'star',
+      from: { ...addrFrom.point },
+      to: { ...addrTo.point },
+      preferredMode: activeOption?.id || 'car_highway',
+      createdAt: new Date().toISOString()
+    });
   };
 
   // GARAJ İŞLEMLERİ
@@ -1431,9 +1528,9 @@ export default function App() {
             </div>
           </header>
 
-          {/* 5 SADE SEKME: ROTA · ALTERNATİF · ROTALAR · GARAJIM · TARİFELER */}
+          {/* 6 SADE SEKME: ROTA · ALTERNATİF · ROTALAR · GARAJIM · ADRESLER · TARİFE */}
           <nav
-            className={`grid grid-cols-5 gap-1 p-1.5 border-b shrink-0 ${
+            className={`grid grid-cols-6 gap-0.5 p-1.5 border-b shrink-0 ${
               darkMode ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-100/80'
             }`}
           >
@@ -1447,6 +1544,7 @@ export default function App() {
                 badge: totalUrgentReminders > 0 ? totalUrgentReminders : null,
                 icon: Car
               },
+              { id: 'addresses', label: 'Adresler', icon: MapPin },
               { id: 'prices', label: 'Tarife', icon: Tag }
             ].map((t) => {
               const Icon = t.icon;
@@ -1456,7 +1554,7 @@ export default function App() {
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
-                  className={`py-2 px-0.5 rounded-xl text-[10px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
+                  className={`py-2 px-0.5 rounded-xl text-[9.5px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : darkMode
@@ -1465,9 +1563,9 @@ export default function App() {
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
-                  <span className="truncate">{t.label}</span>
+                  <span className="truncate max-w-full">{t.label}</span>
                   {t.badge && (
-                    <span className="absolute top-0.5 right-1 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                    <span className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
                       {t.badge}
                     </span>
                   )}
@@ -1543,7 +1641,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* KAYITLI ROTALAR HIZLI ŞERİDİ */}
+                {/* KAYITLI ROTALAR & FAVORİ ADRESLER HAZIR ŞERİDİ */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   {savedRoutes.slice(0, 6).map((rt) => (
                     <button
@@ -1562,6 +1660,36 @@ export default function App() {
                       <span className="max-w-[100px] truncate">{rt.name}</span>
                     </button>
                   ))}
+
+                  {/* Favori Adreslerden Tek Tıkla Hazır Rota Çipleri */}
+                  {savedAddresses
+                    .filter((a) => a.isFavorite && a.id !== 'addr_home' && a.id !== 'addr_work')
+                    .map((fav) => {
+                      const homeAddr = savedAddresses.find((a) => a.id === 'addr_home');
+                      return (
+                        <button
+                          key={`fav_chip_${fav.id}`}
+                          type="button"
+                          onClick={() => {
+                            if (homeAddr?.point) {
+                              setFromPoint({ ...homeAddr.point });
+                            }
+                            setToPoint({ ...fav.point });
+                            showToast('ok', `Favori adres "${fav.name}" varış olarak yüklendi.`);
+                          }}
+                          title={`Ev → ${fav.name}`}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition ${
+                            darkMode
+                              ? 'bg-amber-950/30 border-amber-500/35 hover:border-amber-400 text-amber-200'
+                              : 'bg-amber-50 border-amber-200 hover:border-amber-400 text-amber-900'
+                          }`}
+                        >
+                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
+                          <span className="max-w-[100px] truncate">Ev → {fav.name}</span>
+                        </button>
+                      );
+                    })}
+
                   <button
                     type="button"
                     onClick={() => setActiveTab('saved')}
@@ -1941,6 +2069,7 @@ export default function App() {
             {activeTab === 'saved' && (
               <SavedRoutesPanel
                 routes={savedRoutes}
+                savedAddresses={savedAddresses}
                 fromPoint={fromPoint}
                 toPoint={toPoint}
                 activeModeId={activeOption?.id || 'car_highway'}
@@ -1964,6 +2093,32 @@ export default function App() {
                 onAddVehicle={handleAddVehicle}
                 onUpdateActiveVehicle={handleUpdateActiveVehicle}
                 onDeleteVehicle={handleDeleteVehicle}
+              />
+            )}
+
+            {/* SEKME 5: ADRESLERİM (EV, İŞ, YENİ & FAVORİ ADRESLER ↔ HAZIR ROTALAR) */}
+            {activeTab === 'addresses' && (
+              <MyAddressesPanel
+                addresses={savedAddresses}
+                fromPoint={fromPoint}
+                toPoint={toPoint}
+                darkMode={darkMode}
+                onSaveAddress={handleSaveAddress}
+                onUpdateAddress={handleUpdateAddress}
+                onDeleteAddress={handleDeleteAddress}
+                onToggleFavorite={handleToggleFavoriteAddress}
+                onUseAsOrigin={(addr) => {
+                  setFromPoint({ ...addr.point });
+                  setActiveTab('route');
+                  showToast('ok', `Kalkış: "${addr.name}" ayarlandı.`);
+                }}
+                onUseAsDestination={(addr) => {
+                  setToPoint({ ...addr.point });
+                  setActiveTab('route');
+                  showToast('ok', `Varış: "${addr.name}" ayarlandı.`);
+                }}
+                onLaunchPairRoute={handleLaunchAddressPairRoute}
+                onAddPairToReadyRoutes={handleAddAddressPairToReadyRoutes}
               />
             )}
 

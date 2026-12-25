@@ -8,7 +8,8 @@ export const MAX_SAVED_ROUTES = 10;
 const STORAGE_KEYS = {
   VEHICLES: 'yolparasi_garage_v3',
   ACTIVE_VEHICLE: 'yolparasi_active_vehicle_v3',
-  ROUTES: 'yolparasi_saved_routes_v2'
+  ROUTES: 'yolparasi_saved_routes_v2',
+  ADDRESSES: 'yolparasi_saved_addresses_v1'
 };
 
 export const ROUTE_ICONS = [
@@ -472,3 +473,73 @@ export function persistSavedRoutes(list) {
     // ignore
   }
 }
+
+// ============================================================================
+// ADRESLERİM (EV ADRESİM, İŞ ADRESİM, FAVORİ & KAYITLI ADRESLER)
+// ============================================================================
+export const DEFAULT_SAVED_ADDRESSES = [
+  {
+    id: 'addr_home',
+    name: 'Ev Adresim',
+    type: 'home',
+    isFavorite: true,
+    isPinned: true,
+    point: {
+      province: 'Bursa',
+      district: 'Nilüfer',
+      neighborhood: 'Ataevler Mah.',
+      street: 'Yılmaz Akkılıç Cad.',
+      houseNumber: '',
+      lat: 40.2248,
+      lng: 28.9518
+    },
+    createdAt: '2026-12-20T08:00:00.000Z'
+  },
+  {
+    id: 'addr_work',
+    name: 'İş Adresim',
+    type: 'work',
+    isFavorite: true,
+    isPinned: true,
+    point: {
+      province: 'Bursa',
+      district: 'Osmangazi',
+      neighborhood: 'Heykel / Atatürk Cad.',
+      street: 'Atatürk Cad.',
+      houseNumber: '',
+      lat: 40.1828,
+      lng: 29.0672
+    },
+    createdAt: '2026-12-20T08:05:00.000Z'
+  }
+];
+
+export function loadSavedAddresses() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ADDRESSES);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        // Ev ve İş her zaman mevcut olsun
+        const hasHome = parsed.some((a) => a.id === 'addr_home');
+        const hasWork = parsed.some((a) => a.id === 'addr_work');
+        const result = [...parsed];
+        if (!hasWork) result.unshift(DEFAULT_SAVED_ADDRESSES[1]);
+        if (!hasHome) result.unshift(DEFAULT_SAVED_ADDRESSES[0]);
+        return result;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SAVED_ADDRESSES;
+}
+
+export function persistSavedAddresses(list) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.ADDRESSES, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+

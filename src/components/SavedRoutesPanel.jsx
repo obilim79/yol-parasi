@@ -72,6 +72,7 @@ const QUICK_NAME_PRESETS = [
 
 export default function SavedRoutesPanel({
   routes,
+  savedAddresses = [],
   fromPoint,
   toPoint,
   activeModeId,
@@ -88,8 +89,34 @@ export default function SavedRoutesPanel({
   const [editName, setEditName] = useState('');
   const [editIcon, setEditIcon] = useState('star');
   const [notice, setNotice] = useState('');
+  const [quickFromAddrId, setQuickFromAddrId] = useState(savedAddresses[0]?.id || 'addr_home');
+  const [quickToAddrId, setQuickToAddrId] = useState(savedAddresses[1]?.id || 'addr_work');
 
   const isFull = routes.length >= MAX_SAVED_ROUTES;
+
+  const handleSaveFromAddresses = () => {
+    if (isFull) {
+      setNotice(`En fazla ${MAX_SAVED_ROUTES} güzergâh kaydedebilirsiniz. Yeni eklemek için birini silin.`);
+      return;
+    }
+    const aFrom = savedAddresses.find((a) => a.id === quickFromAddrId) || savedAddresses[0];
+    const aTo = savedAddresses.find((a) => a.id === quickToAddrId) || savedAddresses[1];
+    if (!aFrom || !aTo || aFrom.id === aTo.id) {
+      setNotice('Lütfen farklı iki kayıtlı adres seçin.');
+      return;
+    }
+    const cleanName = `${aFrom.name.replace(' Adresim', '')} → ${aTo.name.replace(' Adresim', '')}`;
+    onSaveRoute({
+      id: `rt_addr_${Date.now()}`,
+      name: cleanName,
+      icon: aFrom.type === 'home' && aTo.type === 'work' ? 'home_work' : 'star',
+      from: { ...aFrom.point },
+      to: { ...aTo.point },
+      preferredMode: activeModeId,
+      createdAt: new Date().toISOString()
+    });
+    setNotice(`"${cleanName}" Adreslerimden Hazır Rotalara eklendi!`);
+  };
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -141,6 +168,54 @@ export default function SavedRoutesPanel({
           {routes.length} / {MAX_SAVED_ROUTES}
         </span>
       </div>
+
+      {/* Adreslerimden Tek Tıkla Hazır Rota Oluştur */}
+      {savedAddresses.length >= 2 && (
+        <div
+          className={`p-3 rounded-2xl border space-y-2 ${
+            darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+          }`}
+        >
+          <div className="text-[11px] font-extrabold text-sky-400">
+            Adreslerimden Hazır Rota Ekle
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              value={quickFromAddrId}
+              onChange={(e) => setQuickFromAddrId(e.target.value)}
+              className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold outline-none ${
+                darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+              }`}
+            >
+              {savedAddresses.map((a) => (
+                <option key={a.id} value={a.id} className="bg-slate-900 text-white">
+                  A: {a.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={quickToAddrId}
+              onChange={(e) => setQuickToAddrId(e.target.value)}
+              className={`px-2 py-1.5 rounded-xl border text-[11px] font-bold outline-none ${
+                darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+              }`}
+            >
+              {savedAddresses.map((a) => (
+                <option key={a.id} value={a.id} className="bg-slate-900 text-white">
+                  B: {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveFromAddresses}
+            className="w-full py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/35 text-[11px] font-black transition"
+          >
+            + Seçili Adreslerden Hazır Rota Oluştur
+          </button>
+        </div>
+      )}
 
       {/* Mevcut Rotayı İsimlendir & Simgeyle Kaydet */}
       <form
