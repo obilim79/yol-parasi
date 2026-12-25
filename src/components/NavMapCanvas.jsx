@@ -590,11 +590,11 @@ export default function NavMapCanvas({
           isChase3d
             ? {
                 position: 'absolute',
-                inset: '-32%',
-                width: '164%',
-                height: '164%',
+                inset: '-65%',
+                width: '230%',
+                height: '230%',
                 transformOrigin: '50% 56%',
-                transform: `perspective(920px) rotateX(34deg) rotateZ(${(-smoothHeadingDeg).toFixed(1)}deg)`,
+                transform: `perspective(920px) rotateX(34deg) rotateZ(${(-smoothHeadingDeg).toFixed(1)}deg) scale(1.08)`,
                 transition: 'transform 260ms linear',
                 willChange: 'transform'
               }
