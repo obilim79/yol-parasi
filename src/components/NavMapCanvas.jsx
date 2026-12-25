@@ -105,7 +105,8 @@ export default function NavMapCanvas({
 
     const map = L.map(containerRef.current, {
       zoomControl: false,
-      attributionControl: false
+      attributionControl: false,
+      fadeAnimation: false
     }).setView([fromPoint.lat, fromPoint.lng], 10);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -131,37 +132,59 @@ export default function NavMapCanvas({
     };
   }, [leafletReady]);
 
-  // Doğal Harita Katmanı Değiştirici (Yol Haritası / Doğal Koyu Harita / Uydu)
+  // Doğal Harita Katmanı Değiştirici (Yol Haritası / Doğal Koyu Harita / Uydu) + Otomatik Yedek Sağlayıcı
   useEffect(() => {
     if (!leafletReady || !mapRef.current || !baseLayerGroupRef.current || !window.L) return;
     const L = window.L;
     const group = baseLayerGroupRef.current;
     group.clearLayers();
 
+    let errorCount = 0;
+    let fallbackAdded = false;
+
+    const attachFallback = (primaryLayer, fallbackUrl, fallbackOpts = {}) => {
+      primaryLayer.on('tileerror', () => {
+        errorCount += 1;
+        if (errorCount >= 4 && !fallbackAdded) {
+          fallbackAdded = true;
+          group.clearLayers();
+          L.tileLayer(fallbackUrl, {
+            maxZoom: 19,
+            maxNativeZoom: 18,
+            keepBuffer: 4,
+            ...fallbackOpts
+          }).addTo(group);
+        }
+      });
+    };
+
     if (mapStyle === 'dark') {
-      L.tileLayer(
+      const base = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 16, keepBuffer: 4 }
+        { maxZoom: 19, maxNativeZoom: 16, keepBuffer: 4 }
       ).addTo(group);
       L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 16, keepBuffer: 4 }
+        { maxZoom: 19, maxNativeZoom: 16, keepBuffer: 4 }
       ).addTo(group);
+      attachFallback(base, 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19 });
     } else if (mapStyle === 'satellite') {
-      L.tileLayer(
+      const sat = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 18, keepBuffer: 4 }
+        { maxZoom: 19, maxNativeZoom: 17, keepBuffer: 4 }
       ).addTo(group);
       L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 18, keepBuffer: 4 }
+        { maxZoom: 19, maxNativeZoom: 17, keepBuffer: 4 }
       ).addTo(group);
+      attachFallback(sat, 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19 });
     } else {
-      // Varsayılan: Net, yüksek detaylı Esri World Street Map (iOS/Android/Masaüstü %100 görünür!)
-      L.tileLayer(
+      // Varsayılan: Net, yüksek detaylı Esri World Street Map (hata durumunda anında OSM yedeği!)
+      const street = L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-        { maxZoom: 18, keepBuffer: 4 }
+        { maxZoom: 19, maxNativeZoom: 18, keepBuffer: 4 }
       ).addTo(group);
+      attachFallback(street, 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19 });
     }
   }, [leafletReady, mapStyle]);
 
@@ -524,6 +547,9 @@ export default function NavMapCanvas({
     if (!mapRef.current) return;
     const t = setTimeout(() => {
       mapRef.current?.invalidateSize({ animate: false });
+      baseLayerGroupRef.current?.eachLayer((l) => {
+        if (typeof l.redraw === 'function') l.redraw();
+      });
     }, 120);
     return () => clearTimeout(t);
   }, [cameraMode, isNavigating]);
@@ -584,27 +610,28 @@ export default function NavMapCanvas({
   const isChase3d = isNavigating && cameraMode === 'chase3d';
 
   return (
-    <div className="fixed inset-0 z-0 select-none overflow-hidden bg-slate-900">
+    <div
+      className={`fixed inset-0 z-0 select-none overflow-hidden ${
+        mapStyle === 'dark' ? 'bg-slate-900' : 'bg-[#e8e4d8]'
+      }`}
+    >
       <div
         style={
           isChase3d
             ? {
                 position: 'absolute',
-                inset: '-65%',
-                width: '230%',
-                height: '230%',
+                inset: 0,
+                width: '100%',
+                height: '100%',
                 transformOrigin: '50% 56%',
-                transform: `perspective(920px) rotateX(34deg) rotateZ(${(-smoothHeadingDeg).toFixed(1)}deg) scale(1.08)`,
-                transition: 'transform 260ms linear',
-                willChange: 'transform'
+                transform: `rotate(${(-smoothHeadingDeg).toFixed(1)}deg) scale(1.42)`,
+                transition: 'transform 260ms linear'
               }
             : {
                 position: 'absolute',
                 inset: 0,
                 width: '100%',
-                height: '100%',
-                transform: 'none',
-                transition: 'transform 260ms ease-out'
+                height: '100%'
               }
         }
       >
