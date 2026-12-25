@@ -348,18 +348,43 @@ export const DEFAULT_SAVED_ROUTES = [
       province: 'Bursa',
       district: 'Nilüfer',
       neighborhood: 'Ataevler Mah.',
-      lat: 40.2244,
-      lng: 28.9512
+      street: 'Yılmaz Akkılıç Cad.',
+      lat: 40.2248,
+      lng: 28.9518
     },
     to: {
       province: 'Bursa',
       district: 'Osmangazi',
       neighborhood: 'Heykel / Atatürk Cad.',
+      street: 'Atatürk Cad.',
       lat: 40.1828,
       lng: 29.0672
     },
     preferredMode: 'car_highway',
     createdAt: '2026-12-20T08:00:00.000Z'
+  },
+  {
+    id: 'route_default_kadikoy_besiktas',
+    name: 'Kadıköy → Beşiktaş',
+    icon: 'coffee',
+    from: {
+      province: 'İstanbul',
+      district: 'Kadıköy',
+      neighborhood: 'Caferağa Mah.',
+      street: 'Moda Cad.',
+      lat: 40.9852,
+      lng: 29.0268
+    },
+    to: {
+      province: 'İstanbul',
+      district: 'Beşiktaş',
+      neighborhood: 'Sinanpaşa Mah.',
+      street: 'Barbaros Bulvarı',
+      lat: 41.0458,
+      lng: 29.0068
+    },
+    preferredMode: 'car_highway',
+    createdAt: '2026-12-20T08:30:00.000Z'
   },
   {
     id: 'route_default_bursa_ist',
@@ -369,13 +394,15 @@ export const DEFAULT_SAVED_ROUTES = [
       province: 'Bursa',
       district: 'Nilüfer',
       neighborhood: 'Ataevler Mah.',
-      lat: 40.2244,
-      lng: 28.9512
+      street: 'Yılmaz Akkılıç Cad.',
+      lat: 40.2248,
+      lng: 28.9518
     },
     to: {
       province: 'İstanbul',
       district: 'Beyoğlu',
-      neighborhood: 'İstiklal Cad. / Şehit Muhtar Mah.',
+      neighborhood: 'Şehit Muhtar Mah.',
+      street: 'İstiklal Cad.',
       lat: 41.0338,
       lng: 28.9778
     },

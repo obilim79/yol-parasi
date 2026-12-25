@@ -84,12 +84,13 @@ import SavedRoutesPanel, {
 } from './components/SavedRoutesPanel';
 import GaragePanel from './components/GaragePanel';
 import RouteAnimationStudio from './components/RouteAnimationStudio';
-import HybridTransitPanel from './components/HybridTransitPanel';
+import AlternativeRoutesPanel from './components/AlternativeRoutesPanel';
 import {
-  DEFAULT_HYBRID_CONFIG,
-  computeHybridTransitPlan
-} from './utils/hybridPlanner';
+  generateSmartAlternatives,
+  getCurrentClockHHMM
+} from './utils/alternativeTransitEngine';
 import { getUrbanTransitForCity } from './data/urbanTransitData';
+import { formatStreetPointLabel } from './data/streetCatalog';
 
 function formatDurationTr(min) {
   const m = Math.max(1, Math.round(min || 0));
@@ -152,20 +153,22 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('route'); // 'route' | 'saved' | 'garage' | 'prices'
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  // KALKIŞ & VARIŞ KONUMLARI
+  // KALKIŞ & VARIŞ KONUMLARI (SOKAK / CADDE SEVİYESİNDEN BAŞLAR)
   const [fromPoint, setFromPoint] = useState({
     province: 'Bursa',
     district: 'Nilüfer',
     neighborhood: 'Ataevler Mah.',
-    lat: 40.2244,
-    lng: 28.9512
+    street: 'Yılmaz Akkılıç Cad.',
+    lat: 40.2248,
+    lng: 28.9518
   });
   const [toPoint, setToPoint] = useState({
-    province: 'İstanbul',
-    district: 'Beyoğlu',
-    neighborhood: 'İstiklal Cad. / Şehit Muhtar Mah.',
-    lat: 41.0338,
-    lng: 28.9778
+    province: 'Bursa',
+    district: 'Osmangazi',
+    neighborhood: 'Heykel / Atatürk Cad.',
+    street: 'Atatürk Cad.',
+    lat: 40.1828,
+    lng: 29.0672
   });
 
   const [pickMode, setPickMode] = useState(null); // 'from' | 'to' | null
@@ -212,9 +215,16 @@ export default function App() {
   const [trafficLevel, setTrafficLevel] = useState('normal');
   const [parkingHours, setParkingHours] = useState(2);
   const [passengers, setPassengers] = useState(1);
-  const [hybridConfig, setHybridConfig] = useState(DEFAULT_HYBRID_CONFIG);
+  const [selectedSmartAltId, setSelectedSmartAltId] = useState('bus_metro_transfer');
+  const [departureTime, setDepartureTime] = useState(() => getCurrentClockHHMM());
+  const [transitCardType, setTransitCardType] = useState('full'); // 'full' | 'student'
+  const [parkRideParkType, setParkRideParkType] = useState('free_street');
+  const [parkRideLastMile, setParkRideLastMile] = useState('walk');
+  const [originLiveStops, setOriginLiveStops] = useState(null);
+  const [destLiveStops, setDestLiveStops] = useState(null);
+  const [nearbyStopsLoading, setNearbyStopsLoading] = useState(false);
   const [customUrbanFares, setCustomUrbanFares] = useState({});
-  const [navSourceMode, setNavSourceMode] = useState('standard'); // 'standard' | 'hybrid'
+  const [navSourceMode, setNavSourceMode] = useState('standard'); // 'standard' | 'alternatif'
 
   // CANLI TARİFE & FİYAT VERİLERİ
   const [fuelPrices, setFuelPrices] = useState({ ...DEFAULT_FUEL_PRICES });
@@ -611,35 +621,82 @@ export default function App() {
     [calculationResult.options, selectedModeId]
   );
 
-  // 3 ETAPLI HİBRİT & AKTARMALI ŞEHİR İÇİ PLAN (ARAÇ + SOKAK/P+R PARK + METRO/OTOBÜS/VAPUR/MİNİBÜS + YÜRÜ/TAKSİ)
-  const hybridPlan = useMemo(
+  // ÇIKIŞ & VARIŞ SOKAKLARINDAKİ GERÇEK DURAKLARI TARA (/api/transit/nearby)
+  useEffect(() => {
+    let cancelled = false;
+    const fetchStops = async () => {
+      setNearbyStopsLoading(true);
+      try {
+        const [r1, r2] = await Promise.all([
+          fetch(`/api/transit/nearby?lat=${fromPoint.lat}&lng=${fromPoint.lng}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+          fetch(`/api/transit/nearby?lat=${toPoint.lat}&lng=${toPoint.lng}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        ]);
+        if (!cancelled) {
+          setOriginLiveStops(r1);
+          setDestLiveStops(r2);
+        }
+      } finally {
+        if (!cancelled) setNearbyStopsLoading(false);
+      }
+    };
+    fetchStops();
+    return () => {
+      cancelled = true;
+    };
+  }, [fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
+
+  // DÜŞÜNEN, ADIM ADIM SAATLİ ALTERNATİF YOLCULUK PLANLAYICISI
+  const smartAlternativesPlan = useMemo(
     () =>
-      computeHybridTransitPlan({
-        config: hybridConfig,
+      generateSmartAlternatives({
         fromPoint,
         toPoint,
-        totalRoadKm: calculationResult.totalRawKm,
-        vehicle: activeVehicle,
-        fuelPricePerUnit: calculationResult.unitPrice,
-        isRoundTrip,
+        osrmDistanceKm: calculationResult.totalRawKm,
+        osrmDurationMin: osrmData.durationMin,
+        osrmPolyline: osrmData.polyline,
+        activeVehicle,
+        fuelPrices,
+        customUrbanFares,
+        originLiveStops,
+        destLiveStops,
+        departureTime,
+        cardType: transitCardType,
         passengers,
-        parkingHours,
-        customFares: customUrbanFares[fromPoint.province] || null,
-        osrmPolyline: osrmData.polyline
+        isRoundTrip,
+        parkRideParkType,
+        parkRideLastMile,
+        carBaselineCost: calculationResult.options[0]?.totalCost ?? null
       }),
     [
-      hybridConfig,
       fromPoint,
       toPoint,
       calculationResult.totalRawKm,
-      calculationResult.unitPrice,
+      calculationResult.options,
+      osrmData.durationMin,
+      osrmData.polyline,
       activeVehicle,
-      isRoundTrip,
-      passengers,
-      parkingHours,
+      fuelPrices,
       customUrbanFares,
-      osrmData.polyline
+      originLiveStops,
+      destLiveStops,
+      departureTime,
+      transitCardType,
+      passengers,
+      isRoundTrip,
+      parkRideParkType,
+      parkRideLastMile
     ]
+  );
+
+  const activeSmartAlternative = useMemo(
+    () =>
+      smartAlternativesPlan.alternatives.find((a) => a.id === selectedSmartAltId) ||
+      smartAlternativesPlan.alternatives[0],
+    [smartAlternativesPlan, selectedSmartAltId]
   );
 
   const cityUrbanTransit = useMemo(
@@ -655,8 +712,8 @@ export default function App() {
         option: activeOption,
         fromCity: fromPoint.province,
         toCity: toPoint.province,
-        fromLabel: `${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`,
-        toLabel: `${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`,
+        fromLabel: formatStreetPointLabel(fromPoint),
+        toLabel: formatStreetPointLabel(toPoint),
         fromCoord: fromPoint,
         toCoord: toPoint,
         osrmDirections: osrmData,
@@ -691,8 +748,12 @@ export default function App() {
     ]
   );
 
-  const isHybridActive = activeTab === 'hybrid' || (isNavigating && navSourceMode === 'hybrid');
-  const itinerary = isHybridActive ? hybridPlan.itinerary : standardItinerary;
+  const isAlternatifActive =
+    activeTab === 'alternatif' || (isNavigating && navSourceMode === 'alternatif');
+  const itinerary =
+    isAlternatifActive && activeSmartAlternative
+      ? activeSmartAlternative.itinerary
+      : standardItinerary;
 
   const telemetry = useMemo(
     () => computeLiveTaximeterState(itinerary, currentKm, { includeOwnership: false }),
@@ -706,7 +767,16 @@ export default function App() {
     setCheckpointToast(null);
     prevCrossedRef.current = 0;
     lastSpokenRef.current = null;
-  }, [selectedModeId, selectedAltId, navSourceMode, fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng]);
+  }, [
+    selectedModeId,
+    selectedAltId,
+    selectedSmartAltId,
+    navSourceMode,
+    fromPoint.lat,
+    fromPoint.lng,
+    toPoint.lat,
+    toPoint.lng
+  ]);
 
   // Gişe / Feribot / Aktarma geçildiğinde anlık bildirim
   useEffect(() => {
@@ -903,8 +973,8 @@ export default function App() {
     const driven = Number(telemetry.currentKm) || 0;
     const actualCash = Number(telemetry.liveCashTotal) || 0;
     const plannedTotal =
-      navSourceMode === 'hybrid'
-        ? Number(hybridPlan.totalCost) || 0
+      navSourceMode === 'alternatif'
+        ? Number(activeSmartAlternative?.totalCost) || 0
         : Number(activeOption?.totalCost) || 0;
 
     setIsNavigating(false);
@@ -1054,8 +1124,8 @@ export default function App() {
     }
   };
 
-  const fromLabel = `${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`;
-  const toLabel = `${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`;
+  const fromLabel = formatStreetPointLabel(fromPoint);
+  const toLabel = formatStreetPointLabel(toPoint);
   const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${fromPoint.lat},${fromPoint.lng}&destination=${toPoint.lat},${toPoint.lng}&travelmode=driving`;
 
   const panelBg = darkMode
@@ -1078,8 +1148,8 @@ export default function App() {
         fromPoint={fromPoint}
         toPoint={toPoint}
         itinerary={itinerary}
-        hybridMapLegs={isHybridActive ? hybridPlan.mapLegs : null}
-        alternativeRoutes={isHybridActive ? [] : routeAlternatives}
+        hybridMapLegs={isAlternatifActive ? activeSmartAlternative?.mapLegs || null : null}
+        alternativeRoutes={isAlternatifActive ? [] : routeAlternatives}
         selectedAltId={selectedAltId}
         onSelectAlternative={(altId) => {
           setSelectedAltId(altId);
@@ -1088,7 +1158,9 @@ export default function App() {
         telemetry={telemetry}
         isNavigating={isNavigating}
         vehicleType={activeVehicle.vehicleType}
-        activeModeId={isHybridActive ? 'hybrid_custom' : activeOption?.id || 'car_highway'}
+        activeModeId={
+          isAlternatifActive ? activeSmartAlternative?.itinerary?.modeId || 'alt_transit' : activeOption?.id || 'car_highway'
+        }
         darkMode={darkMode}
         mapStyle={mapStyle}
         onCycleMapStyle={() =>
@@ -1155,7 +1227,7 @@ export default function App() {
                   Yol Parası
                 </h1>
                 <p className="text-[10px] opacity-65 mt-0.5 truncate">
-                  Canlı Navigasyon · Hibrit Aktarma &amp; Garaj
+                  Canlı Navigasyon · Alternatif Aktarma &amp; Garaj
                 </p>
               </div>
             </div>
@@ -1197,7 +1269,7 @@ export default function App() {
             </div>
           </header>
 
-          {/* 5 SADE SEKME: ROTA · HİBRİT · ROTALAR · GARAJIM · TARİFELER */}
+          {/* 5 SADE SEKME: ROTA · ALTERNATİF · ROTALAR · GARAJIM · TARİFELER */}
           <nav
             className={`grid grid-cols-5 gap-1 p-1.5 border-b shrink-0 ${
               darkMode ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-100/80'
@@ -1205,7 +1277,7 @@ export default function App() {
           >
             {[
               { id: 'route', label: 'Rota', icon: Navigation },
-              { id: 'hybrid', label: 'Hibrit', icon: Train },
+              { id: 'alternatif', label: 'Alternatif', icon: Train },
               { id: 'saved', label: `Rota (${savedRoutes.length})`, icon: Bookmark },
               {
                 id: 'garage',
@@ -1251,8 +1323,9 @@ export default function App() {
                   <PlaceInput
                     key="place-from"
                     side="from"
+                    point={fromPoint}
                     valueLabel={fromLabel}
-                    placeholder="Nereden? (Adres, mahalle, GPS...)"
+                    placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
                     darkMode={darkMode}
                     isPickActive={pickMode === 'from'}
                     onSelectPlace={(loc) => setFromPoint(loc)}
@@ -1260,12 +1333,12 @@ export default function App() {
                     onGpsDetected={(_s, res) =>
                       showToast(
                         'ok',
-                        `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${res.location.neighborhood}, ${res.location.province}`
+                        `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
                       )
                     }
                     onGpsFallbackNeeded={(_s, reason) => {
                       setPickMode('from');
-                      showToast('warn', `${reason} Haritaya dokunarak kalkışı seçebilirsiniz.`);
+                      showToast('warn', `${reason} Haritaya dokunarak kalkış sokağını seçebilirsiniz.`);
                     }}
                   />
 
@@ -1274,8 +1347,9 @@ export default function App() {
                       <PlaceInput
                         key="place-to"
                         side="to"
+                        point={toPoint}
                         valueLabel={toLabel}
-                        placeholder="Nereye gidiyorsunuz? (Adres, il, yer...)"
+                        placeholder="Nereye? (Cadde, sokak, mahalle, yer...)"
                         darkMode={darkMode}
                         isPickActive={pickMode === 'to'}
                         onSelectPlace={(loc) => setToPoint(loc)}
@@ -1283,12 +1357,12 @@ export default function App() {
                         onGpsDetected={(_s, res) =>
                           showToast(
                             'ok',
-                            `Varış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${res.location.neighborhood}, ${res.location.province}`
+                            `Varış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
                           )
                         }
                         onGpsFallbackNeeded={(_s, reason) => {
                           setPickMode('to');
-                          showToast('warn', `${reason} Haritaya dokunarak varışı seçebilirsiniz.`);
+                          showToast('warn', `${reason} Haritaya dokunarak varış sokağını seçebilirsiniz.`);
                         }}
                       />
                     </div>
@@ -1620,10 +1694,10 @@ export default function App() {
                   </div>
                 )}
 
-                {/* HIZLI HİBRİT & AKTARMALI ULAŞIM GEÇİŞ KARTI */}
+                {/* HIZLI ALTERNATİF ULAŞIM & AKTARMA GEÇİŞ KARTI */}
                 <button
                   type="button"
-                  onClick={() => setActiveTab('hybrid')}
+                  onClick={() => setActiveTab('alternatif')}
                   className={`w-full p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
                     darkMode
                       ? 'bg-cyan-950/30 border-cyan-500/35 hover:border-cyan-400'
@@ -1632,17 +1706,20 @@ export default function App() {
                 >
                   <div className="min-w-0">
                     <div className="text-[11px] font-black text-cyan-400 flex items-center gap-1.5">
-                      <Train className="w-3.5 h-3.5" /> Hibrit &amp; Aktarmalı Planla (3 Etap)
+                      <Train className="w-3.5 h-3.5" /> Alternatif Yolculuklar (Adım Adım Saatli)
                     </div>
                     <div className="text-[10px] opacity-75 truncate mt-0.5">
-                      {hybridPlan.legs[0].badge} → {hybridPlan.legs[1].badge} → {hybridPlan.legs[2].badge}
+                      {smartAlternativesPlan.cheapestAlternative?.title || 'Otobüs + Metro + Minibüs + Vapur'}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-sm font-black text-emerald-400 tabular-nums">
-                      {hybridPlan.totalCost.toLocaleString('tr-TR')} ₺
+                      {(smartAlternativesPlan.cheapestAlternative?.totalCost || 0).toLocaleString('tr-TR')} ₺
                     </div>
-                    <div className="text-[9px] opacity-70">{hybridPlan.totalDurationMin} dk →</div>
+                    <div className="text-[9px] opacity-70">
+                      {smartAlternativesPlan.cheapestAlternative?.departClock} →{' '}
+                      {smartAlternativesPlan.cheapestAlternative?.arriveClock}
+                    </div>
                   </div>
                 </button>
 
@@ -1661,26 +1738,37 @@ export default function App() {
               </>
             )}
 
-            {/* SEKME 2: 3 ETAPLI HİBRİT & AKTARMALI ŞEHİR İÇİ PLANLAYICI */}
-            {activeTab === 'hybrid' && (
-              <HybridTransitPanel
-                config={hybridConfig}
-                plan={hybridPlan}
-                fullCarTotalCost={calculationResult.options[0]?.totalCost || 0}
+            {/* SEKME 2: DÜŞÜNEN, ADIM ADIM SAATLİ ALTERNATİF ULAŞIM PLANLAYICISI */}
+            {activeTab === 'alternatif' && (
+              <AlternativeRoutesPanel
                 darkMode={darkMode}
-                onChangeConfig={(patch) =>
-                  setHybridConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onStartHybridNavigation={() => startNavigation('hybrid')}
-                onSaveHybridRoute={() => {
-                  const hybridName = `Hibrit: ${fromPoint.district} → ${toPoint.district}`;
+                fromPoint={fromPoint}
+                toPoint={toPoint}
+                plan={smartAlternativesPlan}
+                selectedAltId={selectedSmartAltId}
+                onSelectAltId={(id) => setSelectedSmartAltId(id)}
+                departureTime={departureTime}
+                onChangeDepartureTime={(t) => setDepartureTime(t)}
+                cardType={transitCardType}
+                onChangeCardType={(ct) => setTransitCardType(ct)}
+                parkRideParkType={parkRideParkType}
+                onChangeParkRideParkType={(pt) => setParkRideParkType(pt)}
+                parkRideLastMile={parkRideLastMile}
+                onChangeParkRideLastMile={(lm) => setParkRideLastMile(lm)}
+                nearbyLoading={nearbyStopsLoading}
+                onStartAlternativeNav={(alt) => {
+                  if (alt?.id) setSelectedSmartAltId(alt.id);
+                  startNavigation('alternatif');
+                }}
+                onSaveAlternativeRoute={(alt) => {
+                  const routeTitle = `${alt?.badge || 'Alternatif'}: ${fromPoint.district} → ${toPoint.district}`;
                   handleSaveRoute({
-                    id: `rt_hyb_${Date.now()}`,
-                    name: hybridName,
+                    id: `rt_alt_${Date.now()}`,
+                    name: routeTitle,
                     icon: 'home_work',
                     from: { ...fromPoint },
                     to: { ...toPoint },
-                    preferredMode: 'park_and_ride',
+                    preferredMode: 'public_transit',
                     createdAt: new Date().toISOString()
                   });
                 }}
@@ -1961,8 +2049,8 @@ export default function App() {
                 </span>
                 <span>•</span>
                 <span className="truncate">
-                  {navSourceMode === 'hybrid'
-                    ? hybridPlan.itinerary.modeLabel
+                  {navSourceMode === 'alternatif'
+                    ? activeSmartAlternative?.title || 'Alternatif Rota'
                     : selectedRouteAlt?.label || activeOption?.shortLabel}
                 </span>
               </div>
@@ -2018,8 +2106,8 @@ export default function App() {
                   <span>Gerçekleşen Maliyet</span>
                   <span className="text-slate-400 font-bold">
                     · Tahmin:{' '}
-                    {(navSourceMode === 'hybrid'
-                      ? hybridPlan.totalCost
+                    {(navSourceMode === 'alternatif'
+                      ? activeSmartAlternative?.totalCost || 0
                       : activeOption?.totalCost || 0
                     ).toLocaleString('tr-TR')}{' '}
                     ₺

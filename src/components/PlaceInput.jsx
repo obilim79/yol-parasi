@@ -1,7 +1,34 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { LocateFixed, MapPin, Loader2, X, Crosshair } from 'lucide-react';
+import { LocateFixed, MapPin, Loader2, X, Crosshair, ListTree, Check } from 'lucide-react';
 import { TURKEY_PROVINCES, CITY_DISTRICTS_DB } from '../data/turkeyData';
+import {
+  STREET_CATALOG,
+  getStreetsForNeighborhood,
+  formatStreetPointLabel
+} from '../data/streetCatalog';
 import { TURKEY_AIRPORTS, TURKEY_YHT_STATIONS } from '../utils/navigationEngine';
+
+function getDistrictsForProvince(cityName) {
+  const entry = CITY_DISTRICTS_DB[cityName];
+  if (entry) return Object.keys(entry);
+  return ['Merkez', 'Cumhuriyet / Çarşı', 'Otogar / İstasyon'];
+}
+
+function getNeighborhoodsForDistrict(cityName, districtName) {
+  const list = CITY_DISTRICTS_DB[cityName]?.[districtName];
+  if (list && list.length > 0) return list.map((n) => n.name);
+  return [`${districtName} Merkez Mah.`, `${districtName} Yeni Mah.`, `${districtName} Cumhuriyet Mah.`];
+}
+
+function resolvePointCoords(cityName, districtName, neighborhoodName) {
+  const nList = CITY_DISTRICTS_DB[cityName]?.[districtName];
+  if (nList) {
+    const found = nList.find((item) => item.name === neighborhoodName) || nList[0];
+    if (found) return { lat: found.lat, lng: found.lng };
+  }
+  const prov = TURKEY_PROVINCES.find((p) => p.name === cityName) || TURKEY_PROVINCES[15];
+  return { lat: prov.lat, lng: prov.lng };
+}
 
 function normalizeTr(str) {
   return String(str || '')
@@ -41,6 +68,27 @@ function matchTurkishProvinceClient(rawCandidate, fallbackDisplay = '') {
 }
 
 export function findNearestLocalPlace(lat, lng) {
+  // Önce en yakın cadde/sokak kaydını ara (3 km içinde)
+  let bestStreet = null;
+  let minStreetD = Infinity;
+  for (const s of STREET_CATALOG) {
+    const d = haversineKm(lat, lng, s.lat, s.lng);
+    if (d < minStreetD) {
+      minStreetD = d;
+      bestStreet = s;
+    }
+  }
+  if (bestStreet && minStreetD <= 3.5) {
+    return {
+      province: bestStreet.province,
+      district: bestStreet.district,
+      neighborhood: bestStreet.neighborhood,
+      street: bestStreet.street,
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6))
+    };
+  }
+
   let best = null;
   let minD = Infinity;
   Object.entries(CITY_DISTRICTS_DB).forEach(([province, districts]) => {
@@ -53,6 +101,7 @@ export function findNearestLocalPlace(lat, lng) {
             province,
             district,
             neighborhood: n.name,
+            street: '',
             lat: Number(lat.toFixed(6)),
             lng: Number(lng.toFixed(6))
           };
@@ -75,6 +124,7 @@ export function findNearestLocalPlace(lat, lng) {
     province: nearestProv.name,
     district: 'Merkez',
     neighborhood: `Konum (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+    street: '',
     lat: Number(lat.toFixed(6)),
     lng: Number(lng.toFixed(6))
   };
@@ -104,33 +154,50 @@ function parseNominatimPlace(item) {
     .replace(/\s+Belediyesi$/i, '')
     .trim();
 
+  const streetRaw =
+    addr.road ||
+    addr.pedestrian ||
+    addr.footway ||
+    addr.residential ||
+    addr.path ||
+    '';
+  const houseNumber = addr.house_number ? String(addr.house_number).trim() : '';
+  const street = streetRaw
+    ? `${streetRaw}${houseNumber ? ` No:${houseNumber}` : ''}`.trim()
+    : '';
+
   const neighborhoodRaw =
     addr.neighbourhood ||
     addr.quarter ||
     addr.suburb ||
     addr.village ||
-    addr.road ||
     addr.amenity ||
     item.name ||
     `${district} Merkez`;
+  const neighborhood = String(neighborhoodRaw).trim();
 
-  const roadPart =
-    addr.road && normalizeTr(addr.road) !== normalizeTr(neighborhoodRaw) ? ` · ${addr.road}` : '';
-  const neighborhood = `${neighborhoodRaw}${roadPart}`.trim();
+  const primaryTitle = street
+    ? normalizeTr(street) !== normalizeTr(neighborhood)
+      ? `${street}, ${neighborhood}`
+      : street
+    : neighborhood;
 
   return {
     id: String(item.place_id || `nom_${lat}_${lng}`),
-    label: display || `${neighborhood}, ${district}, ${province}`,
-    shortLabel: `${neighborhood} — ${district}, ${province}`,
+    label: display || `${primaryTitle}, ${district}, ${province}`,
+    shortLabel: `${primaryTitle} — ${district}, ${province}`,
     province,
     district,
     neighborhood,
+    street,
+    houseNumber,
+    isStreet: Boolean(street),
     lat,
     lng
   };
 }
 
-// 3 Katmanlı Ters Geocoding (Sunucu -> Doğrudan Nominatim -> Çevrimdışı Türkiye Eşleşmesi)
+// 3 Katmanlı Ters Geocoding — zoom=18 ile SOKAK / CADDE / KAPI NO seviyesinde!
 export async function reverseGeocodeAny(lat, lng) {
   try {
     const ctrl = new AbortController();
@@ -149,7 +216,7 @@ export async function reverseGeocodeAny(lat, lng) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 4500);
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&accept-language=tr&zoom=16&lat=${lat}&lon=${lng}`,
+      `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&accept-language=tr&zoom=18&lat=${lat}&lon=${lng}`,
       { signal: ctrl.signal }
     );
     clearTimeout(t);
@@ -175,20 +242,18 @@ export async function detectUserLocationSmart() {
       navigator.geolocation.getCurrentPosition(resolve, reject, opts);
     });
 
-  // 1. Önce hızlı yüksek hassasiyet, başarısız olursa düşük hassasiyet (masaüstü Wi-Fi/ağ uyumlu)
   try {
     let pos;
     try {
       pos = await getBrowserPos({ enableHighAccuracy: true, timeout: 4500, maximumAge: 30000 });
     } catch (err1) {
-      if (err1?.code === 1) throw err1; // izin açıkça reddedildiyse hemen IP yedeğine geç
+      if (err1?.code === 1) throw err1;
       pos = await getBrowserPos({ enableHighAccuracy: false, timeout: 5500, maximumAge: 120000 });
     }
     const { latitude, longitude, accuracy } = pos.coords;
     const loc = await reverseGeocodeAny(latitude, longitude);
     return { ok: true, source: 'gps', accuracy, location: { ...loc, lat: latitude, lng: longitude } };
   } catch (gpsErr) {
-    // 2. Sunucu tabanlı GeoIP yedeği (/api/geo/ip)
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4500);
@@ -204,7 +269,6 @@ export async function detectUserLocationSmart() {
       // direct client GeoIP fallback
     }
 
-    // 3. Doğrudan HTTPS GeoIP yedeği (statik barındırma için)
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4000);
@@ -237,6 +301,24 @@ export async function detectUserLocationSmart() {
 
 function buildLocalIndex() {
   const list = [];
+
+  // 1. Önce Cadde & Sokak düzeyi kayıtlar (en yüksek öncelik!)
+  STREET_CATALOG.forEach((s, idx) => {
+    list.push({
+      id: `lst_${idx}_${s.province}_${s.street}`,
+      province: s.province,
+      district: s.district,
+      neighborhood: s.neighborhood,
+      street: s.street,
+      isStreet: true,
+      shortLabel: `${s.street}, ${s.neighborhood}`,
+      label: `${s.street}, ${s.neighborhood}, ${s.district}, ${s.province}`,
+      lat: s.lat,
+      lng: s.lng
+    });
+  });
+
+  // 2. Mahalleler
   Object.entries(CITY_DISTRICTS_DB).forEach(([province, districts]) => {
     Object.entries(districts).forEach(([district, neighs]) => {
       neighs.forEach((n) => {
@@ -245,6 +327,8 @@ function buildLocalIndex() {
           province,
           district,
           neighborhood: n.name,
+          street: '',
+          isStreet: false,
           shortLabel: `${n.name} — ${district}, ${province}`,
           label: `${n.name}, ${district}, ${province}`,
           lat: n.lat,
@@ -253,12 +337,16 @@ function buildLocalIndex() {
       });
     });
   });
+
+  // 3. Havalimanları & YHT Garları & 81 İl
   Object.entries(TURKEY_AIRPORTS).forEach(([province, ap]) => {
     list.push({
       id: `lap_${province}`,
       province,
       district: 'Havalimanı',
       neighborhood: ap.name,
+      street: ap.name,
+      isStreet: true,
       shortLabel: `${ap.name} — ${province}`,
       label: `${ap.name} (${ap.code}), ${province}`,
       lat: ap.lat,
@@ -271,6 +359,8 @@ function buildLocalIndex() {
       province,
       district: 'YHT Garı',
       neighborhood: st.name,
+      street: st.name,
+      isStreet: true,
       shortLabel: `${st.name} — ${province}`,
       label: `${st.name}, ${province}`,
       lat: st.lat,
@@ -283,6 +373,8 @@ function buildLocalIndex() {
       province: p.name,
       district: 'Merkez',
       neighborhood: `${p.name} Merkez`,
+      street: '',
+      isStreet: false,
       shortLabel: `${p.name} Merkez (${p.code})`,
       label: `${p.name} İl Merkezi`,
       lat: p.lat,
@@ -295,10 +387,11 @@ function buildLocalIndex() {
 const LOCAL_INDEX = buildLocalIndex();
 
 // ============================================================================
-// SADE, HIZLI GOOGLE MAPS TARZI KONUM GİRİŞ KUTUSU
+// SOKAK / CADDE / KAPI NO DESTEKLİ KONUM GİRİŞ KUTUSU + HİYERARŞİK SEÇİCİ
 // ============================================================================
 export default function PlaceInput({
   side = 'from',
+  point = null,
   valueLabel,
   placeholder,
   darkMode = true,
@@ -314,17 +407,40 @@ export default function PlaceInput({
   const [loading, setLoading] = useState(false);
   const [gpsBusy, setGpsBusy] = useState(false);
   const [open, setOpen] = useState(false);
+
+  // Hiyerarşik İl -> İlçe -> Mahalle -> Cadde/Sokak (+ Kapı No) Seçici
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pProv, setPProv] = useState(point?.province || 'Bursa');
+  const [pDist, setPDist] = useState(point?.district || 'Nilüfer');
+  const [pNeigh, setPNeigh] = useState(point?.neighborhood || 'Ataevler Mah.');
+  const [pStreet, setPStreet] = useState(point?.street || '');
+  const [pCustomStreet, setPCustomStreet] = useState('');
+  const [pHouseNo, setPHouseNo] = useState(point?.houseNumber || '');
+  const [pickerBusy, setPickerBusy] = useState(false);
+
   const wrapRef = useRef(null);
   const debounceRef = useRef(null);
   const skipSearchRef = useRef(false);
 
-  // Dışarıdan (harita tıklaması, kayıtlı rota, GPS veya yer değiştirme) değer gelince inputu güncelle
   useEffect(() => {
     if (!editing) {
       skipSearchRef.current = true;
       setText(valueLabel || '');
     }
   }, [valueLabel, editing]);
+
+  useEffect(() => {
+    if (point) {
+      setPProv(point.province || 'Bursa');
+      setPDist(point.district || getDistrictsForProvince(point.province || 'Bursa')[0]);
+      setPNeigh(
+        point.neighborhood ||
+          getNeighborhoodsForDistrict(point.province || 'Bursa', point.district || 'Merkez')[0]
+      );
+      setPStreet(point.street || '');
+      setPHouseNo(point.houseNumber || '');
+    }
+  }, [point]);
 
   useEffect(() => {
     const onDocDown = (e) => {
@@ -343,21 +459,25 @@ export default function PlaceInput({
     if (!editing || q.length < 2) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
     return LOCAL_INDEX.filter((item) => {
-      const hay = normalizeTr(`${item.neighborhood} ${item.district} ${item.province} ${item.label}`);
+      const hay = normalizeTr(
+        `${item.street || ''} ${item.neighborhood} ${item.district} ${item.province} ${item.label}`
+      );
       return tokens.every((t) => hay.includes(t));
-    }).slice(0, 6);
+    }).slice(0, 8);
   }, [text, editing]);
 
   const suggestions = useMemo(() => {
     const merged = [];
     const seen = new Set();
     for (const item of [...remoteItems, ...localMatches]) {
-      const key = normalizeTr(`${item.province}|${item.district}|${item.neighborhood}`);
+      const key = normalizeTr(
+        `${item.province}|${item.district}|${item.neighborhood}|${item.street || ''}`
+      );
       if (!seen.has(key)) {
         seen.add(key);
         merged.push(item);
       }
-      if (merged.length >= 7) break;
+      if (merged.length >= 8) break;
     }
     return merged;
   }, [remoteItems, localMatches]);
@@ -367,7 +487,7 @@ export default function PlaceInput({
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4000);
-      const res = await fetch(`/api/geo/search?q=${encodeURIComponent(q)}&limit=6`, {
+      const res = await fetch(`/api/geo/search?q=${encodeURIComponent(q)}&limit=8`, {
         signal: ctrl.signal
       });
       clearTimeout(t);
@@ -387,7 +507,7 @@ export default function PlaceInput({
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4500);
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=tr&accept-language=tr&limit=6&q=${encodeURIComponent(
+        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=tr&accept-language=tr&limit=8&q=${encodeURIComponent(
           q
         )}`,
         { signal: ctrl.signal }
@@ -433,14 +553,18 @@ export default function PlaceInput({
     skipSearchRef.current = true;
     setEditing(false);
     setOpen(false);
-    setText(`${item.neighborhood}, ${item.district}, ${item.province}`);
-    onSelectPlace({
+    setPickerOpen(false);
+    const chosen = {
       province: item.province,
       district: item.district,
       neighborhood: item.neighborhood,
+      street: item.street || '',
+      houseNumber: item.houseNumber || '',
       lat: item.lat,
       lng: item.lng
-    });
+    };
+    setText(formatStreetPointLabel(chosen));
+    onSelectPlace(chosen);
   };
 
   const handleGpsClick = async () => {
@@ -451,6 +575,7 @@ export default function PlaceInput({
         skipSearchRef.current = true;
         setEditing(false);
         setOpen(false);
+        setPickerOpen(false);
         onSelectPlace(res.location);
         if (onGpsDetected) onGpsDetected(side, res);
       } else if (onGpsFallbackNeeded) {
@@ -461,12 +586,60 @@ export default function PlaceInput({
     }
   };
 
+  // Hiyerarşik Cadde / Sokak Seçimini Uygula (canlı Nominatim koordinat doğrulamalı)
+  const pickerDistricts = useMemo(() => getDistrictsForProvince(pProv), [pProv]);
+  const pickerNeighs = useMemo(
+    () => getNeighborhoodsForDistrict(pProv, pDist),
+    [pProv, pDist]
+  );
+  const pickerStreets = useMemo(
+    () => getStreetsForNeighborhood(pProv, pDist, pNeigh),
+    [pProv, pDist, pNeigh]
+  );
+
+  const handleApplyStreetPicker = async () => {
+    const finalStreet = (pCustomStreet.trim() || pStreet || pickerStreets[0]?.street || '').trim();
+    const catalogMatch = pickerStreets.find((s) => s.street === finalStreet && Number.isFinite(s.lat));
+
+    setPickerBusy(true);
+    try {
+      let resolvedCoord = catalogMatch
+        ? { lat: catalogMatch.lat, lng: catalogMatch.lng }
+        : resolvePointCoords(pProv, pDist, pNeigh, null);
+
+      // Eğer kullanıcı kendi sokak adını yazdıysa canlı geocoder ile koordinatı hassaslaştır
+      if (pCustomStreet.trim()) {
+        const q = `${pCustomStreet.trim()} ${pHouseNo ? `No:${pHouseNo}` : ''}, ${pNeigh}, ${pDist}, ${pProv}`;
+        const found = await fetchRemote(q);
+        if (found && found[0] && Number.isFinite(found[0].lat)) {
+          resolvedCoord = { lat: found[0].lat, lng: found[0].lng };
+        }
+      }
+
+      pickItem({
+        province: pProv,
+        district: pDist,
+        neighborhood: pNeigh,
+        street: finalStreet,
+        houseNumber: pHouseNo.trim(),
+        lat: resolvedCoord.lat,
+        lng: resolvedCoord.lng
+      });
+      setPCustomStreet('');
+    } finally {
+      setPickerBusy(false);
+    }
+  };
+
   const dotColor = side === 'from' ? 'bg-emerald-500' : 'bg-rose-500';
+  const selectCls = `w-full px-2 py-1.5 rounded-lg border text-[11px] font-bold outline-none ${
+    darkMode ? 'bg-slate-950 border-slate-800 text-white' : 'bg-white border-slate-300 text-slate-900'
+  }`;
 
   return (
     <div ref={wrapRef} className="relative">
       <div
-        className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl border transition ${
+        className={`flex items-center gap-1 px-2.5 py-2 rounded-xl border transition ${
           isPickActive
             ? side === 'from'
               ? 'border-emerald-500 ring-2 ring-emerald-500/25 bg-slate-950'
@@ -482,6 +655,7 @@ export default function PlaceInput({
           value={text}
           onFocus={(e) => {
             setEditing(true);
+            setPickerOpen(false);
             e.target.select();
           }}
           onChange={(e) => {
@@ -503,7 +677,7 @@ export default function PlaceInput({
               setText(valueLabel || '');
             }
           }}
-          placeholder={placeholder}
+          placeholder={placeholder || 'Sokak, cadde, mahalle, ilçe yaz...'}
           className={`flex-1 min-w-0 bg-transparent text-xs font-semibold outline-none ${
             darkMode ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'
           }`}
@@ -527,11 +701,31 @@ export default function PlaceInput({
           </button>
         )}
 
+        {/* İl -> İlçe -> Mahalle -> Cadde/Sokak Seçici Butonu */}
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(false);
+            setEditing(false);
+            setPickerOpen((v) => !v);
+          }}
+          title="İl / İlçe / Mahalle / Cadde-Sokak Seç"
+          className={`p-1.5 rounded-lg transition shrink-0 ${
+            pickerOpen
+              ? 'bg-sky-600 text-white'
+              : darkMode
+              ? 'bg-slate-800 hover:bg-slate-700 text-sky-400'
+              : 'bg-slate-200 hover:bg-slate-300 text-sky-700'
+          }`}
+        >
+          <ListTree className="w-3.5 h-3.5" />
+        </button>
+
         <button
           type="button"
           onClick={handleGpsClick}
           disabled={gpsBusy}
-          title="GPS ile Konumumu Bul"
+          title="GPS ile Konumumu Bul (Sokak Seviyesi)"
           className={`p-1.5 rounded-lg transition shrink-0 ${
             darkMode
               ? 'bg-slate-800 hover:bg-slate-700 text-emerald-400'
@@ -544,7 +738,7 @@ export default function PlaceInput({
         <button
           type="button"
           onClick={() => onRequestMapPick && onRequestMapPick(side)}
-          title="Haritaya Dokunarak Seç"
+          title="Haritaya Dokunarak Sokak Seç"
           className={`p-1.5 rounded-lg transition shrink-0 ${
             isPickActive
               ? side === 'from'
@@ -559,16 +753,138 @@ export default function PlaceInput({
         </button>
       </div>
 
-      {/* Öneri Listesi */}
+      {/* Hiyerarşik İl -> İlçe -> Mahalle -> Cadde / Sokak Seçici Paneli */}
+      {pickerOpen && (
+        <div
+          className={`mt-1.5 p-2.5 rounded-xl border shadow-xl space-y-2 ${
+            darkMode ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black uppercase tracking-wider text-sky-400">
+              {side === 'from' ? 'Kalkış' : 'Varış'} · Cadde / Sokak Adres Seçici
+            </span>
+            <button
+              type="button"
+              onClick={() => setPickerOpen(false)}
+              className="text-[10px] opacity-70 hover:opacity-100"
+            >
+              Kapat
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              value={pProv}
+              onChange={(e) => {
+                const nextP = e.target.value;
+                const dList = getDistrictsForProvince(nextP);
+                const nList = getNeighborhoodsForDistrict(nextP, dList[0]);
+                const sList = getStreetsForNeighborhood(nextP, dList[0], nList[0]);
+                setPProv(nextP);
+                setPDist(dList[0]);
+                setPNeigh(nList[0]);
+                setPStreet(sList[0]?.street || '');
+              }}
+              className={selectCls}
+            >
+              {TURKEY_PROVINCES.map((p) => (
+                <option key={p.code} value={p.name} className="bg-slate-900 text-white">
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={pDist}
+              onChange={(e) => {
+                const nextD = e.target.value;
+                const nList = getNeighborhoodsForDistrict(pProv, nextD);
+                const sList = getStreetsForNeighborhood(pProv, nextD, nList[0]);
+                setPDist(nextD);
+                setPNeigh(nList[0]);
+                setPStreet(sList[0]?.street || '');
+              }}
+              className={selectCls}
+            >
+              {pickerDistricts.map((d) => (
+                <option key={d} value={d} className="bg-slate-900 text-white">
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <select
+              value={pNeigh}
+              onChange={(e) => {
+                const nextN = e.target.value;
+                const sList = getStreetsForNeighborhood(pProv, pDist, nextN);
+                setPNeigh(nextN);
+                setPStreet(sList[0]?.street || '');
+              }}
+              className={selectCls}
+            >
+              {pickerNeighs.map((n) => (
+                <option key={n} value={n} className="bg-slate-900 text-white">
+                  {n}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={pStreet}
+              onChange={(e) => setPStreet(e.target.value)}
+              className={selectCls}
+            >
+              {pickerStreets.map((s) => (
+                <option key={s.street} value={s.street} className="bg-slate-900 text-white">
+                  {s.street}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            <input
+              type="text"
+              value={pCustomStreet}
+              onChange={(e) => setPCustomStreet(e.target.value)}
+              placeholder="Veya sokak/cadde yaz..."
+              className={`col-span-2 ${selectCls}`}
+            />
+            <input
+              type="text"
+              value={pHouseNo}
+              onChange={(e) => setPHouseNo(e.target.value)}
+              placeholder="No (ops.)"
+              className={selectCls}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleApplyStreetPicker}
+            disabled={pickerBusy}
+            className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center justify-center gap-1.5"
+          >
+            {pickerBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+            Sokak Adresini Uygula
+          </button>
+        </div>
+      )}
+
+      {/* Öneri Listesi (Sokak / Cadde Rozetli) */}
       {open && editing && (
         <div
-          className={`absolute left-0 right-0 z-[1000] mt-1 rounded-xl border shadow-2xl overflow-hidden max-h-60 overflow-y-auto ${
+          className={`absolute left-0 right-0 z-[1000] mt-1 rounded-xl border shadow-2xl overflow-hidden max-h-64 overflow-y-auto ${
             darkMode ? 'bg-slate-900 border-slate-700' : 'bg-white border-slate-200'
           }`}
         >
           {suggestions.length === 0 && !loading ? (
             <div className="p-3 text-[11px] opacity-70 text-center">
-              Sonuç bulunamadı — sağdaki hedef ikonuna basıp haritadan doğrudan seçebilirsiniz.
+              Sonuç bulunamadı — sokak adını ilçe/il ile yazın veya sağdaki ağaç ikonundan Cadde/Sokak seçin.
             </div>
           ) : (
             suggestions.map((item) => (
@@ -593,6 +909,11 @@ export default function PlaceInput({
                   <div className="text-xs font-bold truncate">{item.shortLabel}</div>
                   <div className="text-[10px] opacity-60 truncate">{item.label}</div>
                 </div>
+                {item.isStreet && (
+                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 shrink-0">
+                    Cadde/Sokak
+                  </span>
+                )}
                 <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 shrink-0">
                   {item.province}
                 </span>

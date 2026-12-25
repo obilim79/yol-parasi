@@ -85,27 +85,44 @@ function extractAddressParts(item) {
     .replace(/\s+Belediyesi$/i, '')
     .trim();
 
+  const streetRaw =
+    addr.road ||
+    addr.pedestrian ||
+    addr.footway ||
+    addr.residential ||
+    addr.path ||
+    '';
+  const houseNumber = addr.house_number ? String(addr.house_number).trim() : '';
+  const street = streetRaw
+    ? `${streetRaw}${houseNumber ? ` No:${houseNumber}` : ''}`.trim()
+    : '';
+
   const neighborhoodRaw =
     addr.neighbourhood ||
     addr.quarter ||
     addr.suburb ||
     addr.village ||
-    addr.road ||
     addr.amenity ||
     item.name ||
     `${district} Merkez`;
 
-  const roadPart =
-    addr.road && normalizeTr(addr.road) !== normalizeTr(neighborhoodRaw) ? ` · ${addr.road}` : '';
-  const neighborhood = `${neighborhoodRaw}${roadPart}`.trim();
+  const neighborhood = String(neighborhoodRaw).trim();
+  const primaryTitle = street
+    ? normalizeTr(street) !== normalizeTr(neighborhood)
+      ? `${street}, ${neighborhood}`
+      : street
+    : neighborhood;
 
   return {
     id: String(item.place_id || `${item.lat}_${item.lon}`),
     label: display,
-    shortLabel: `${neighborhood} — ${district}, ${province}`,
+    shortLabel: `${primaryTitle} — ${district}, ${province}`,
     province,
     district,
     neighborhood,
+    street,
+    houseNumber,
+    isStreet: Boolean(street),
     lat: Number(parseFloat(item.lat).toFixed(6)),
     lng: Number(parseFloat(item.lon).toFixed(6)),
     category: item.type || item.class || 'place'
@@ -131,9 +148,9 @@ async function fetchJson(url, timeoutMs = 8000) {
 }
 
 // ============================================================================
-// 1. CANLI ADRES / YER OTOMATİK DOLDURMA (AUTOCOMPLETE)
+// 1. CANLI ADRES / SOKAK / CADDE OTOMATİK DOLDURMA (AUTOCOMPLETE)
 // ============================================================================
-export async function searchTurkeyLocations(query, limit = 7) {
+export async function searchTurkeyLocations(query, limit = 8) {
   const q = String(query || '').trim();
   if (q.length < 2) return [];
 
@@ -151,7 +168,7 @@ export async function searchTurkeyLocations(query, limit = 7) {
 }
 
 // ============================================================================
-// 2. GPS KOORDİNATINDAN TERS GEOCODING (İL / İLÇE / MAHALLE OTOMATİK DOLDURMA)
+// 2. GPS KOORDİNATINDAN TERS GEOCODING (SOKAK / CADDE / MAHALLE / İLÇE / İL)
 // ============================================================================
 export async function reverseGeocodeTurkey(lat, lng) {
   const nLat = Number(lat);
@@ -160,11 +177,11 @@ export async function reverseGeocodeTurkey(lat, lng) {
     throw new Error('Geçersiz GPS koordinatları');
   }
 
-  const cacheKey = `rev:${nLat.toFixed(4)},${nLng.toFixed(4)}`;
+  const cacheKey = `rev18:${nLat.toFixed(5)},${nLng.toFixed(5)}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  const url = `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&accept-language=tr&zoom=16&lat=${nLat}&lon=${nLng}`;
+  const url = `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&accept-language=tr&zoom=18&lat=${nLat}&lon=${nLng}`;
   const data = await fetchJson(url, 8000);
   if (!data || data.error) {
     throw new Error(data?.error || 'Konum çözümlenemedi');
@@ -702,4 +719,75 @@ export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint =
 
   return setCached(cacheKey, result);
 }
+
+// ============================================================================
+// 5. YAKINDAKİ GERÇEK OTOBÜS DURAKLARI & METRO / TRAMVAY İSTASYONLARI (OVERPASS)
+// ============================================================================
+export async function fetchNearbyTransitStops(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) {
+    return { busStops: [], metroStations: [], ferryPiers: [], source: 'invalid' };
+  }
+
+  const cacheKey = `stops:${nLat.toFixed(3)},${nLng.toFixed(3)}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  const query = `[out:json][timeout:4];(
+    node["highway"="bus_stop"](around:900,${nLat},${nLng});
+    node["public_transport"="platform"]["bus"="yes"](around:900,${nLat},${nLng});
+    node["railway"~"station|subway_entrance|tram_stop"](around:1800,${nLat},${nLng});
+    node["amenity"="ferry_terminal"](around:2500,${nLat},${nLng});
+  );out body 30;`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3800);
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'User-Agent': USER_AGENT
+      },
+      body: query
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const elements = Array.isArray(data?.elements) ? data.elements : [];
+
+    const busStops = [];
+    const metroStations = [];
+    const ferryPiers = [];
+
+    for (const el of elements) {
+      if (!el?.tags?.name || !Number.isFinite(el.lat) || !Number.isFinite(el.lon)) continue;
+      const item = {
+        id: String(el.id),
+        name: el.tags.name,
+        lat: Number(el.lat.toFixed(6)),
+        lng: Number(el.lon.toFixed(6)),
+        lines: el.tags.route_ref
+          ? el.tags.route_ref.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
+          : []
+      };
+      if (el.tags.amenity === 'ferry_terminal') {
+        ferryPiers.push(item);
+      } else if (el.tags.railway) {
+        metroStations.push(item);
+      } else {
+        busStops.push(item);
+      }
+    }
+
+    const payload = { busStops, metroStations, ferryPiers, source: 'overpass' };
+    return setCached(cacheKey, payload);
+  } catch {
+    clearTimeout(timer);
+    return { busStops: [], metroStations: [], ferryPiers: [], source: 'fallback' };
+  }
+}
+
 

@@ -15,7 +15,8 @@ import {
   searchTurkeyLocations,
   reverseGeocodeTurkey,
   fetchOsrmDirections,
-  lookupVehicleFuelWeb
+  lookupVehicleFuelWeb,
+  fetchNearbyTransitStops
 } from './geoService.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -112,7 +113,7 @@ app.get('/api/geo/search', async (req, res) => {
   }
 });
 
-// Live GPS Reverse Geocoding -> Province / District / Neighborhood
+// Live GPS Reverse Geocoding -> Street / Neighborhood / District / Province
 app.get('/api/geo/reverse', async (req, res) => {
   try {
     const lat = Number(req.query.lat);
@@ -121,6 +122,18 @@ app.get('/api/geo/reverse', async (req, res) => {
     res.json({ ok: true, location });
   } catch (err) {
     res.status(500).json({ ok: false, error: 'GPS konumu çözümlenemedi', detail: err.message });
+  }
+});
+
+// Nearby real transit stops (Overpass OSM + graceful fallback)
+app.get('/api/transit/nearby', async (req, res) => {
+  try {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    const data = await fetchNearbyTransitStops(lat, lng);
+    res.json({ ok: true, ...data });
+  } catch (err) {
+    res.json({ ok: false, busStops: [], metroStations: [], ferryPiers: [], source: 'fallback' });
   }
 });
 
