@@ -1220,3 +1220,246 @@ export function computeLiveTaximeterState(itinerary, rawCurrentKm, { includeOwne
     remainingPolyline
   };
 }
+
+// ============================================================================
+// GERÇEKÇİ ANLIK HIZ MOTORU (TRAFİK + ARAÇ TİPİ + YOL TİPİ + TÜRKİYE HIZ LİMİTLERİ)
+// ============================================================================
+const TR_LEGAL_SPEED_LIMITS = {
+  car: { urban: 50, arterial: 70, intercity: 90, divided: 110, motorway: 130, motorwayPrivate: 140 },
+  ev: { urban: 50, arterial: 70, intercity: 90, divided: 110, motorway: 130, motorwayPrivate: 140 },
+  van: { urban: 50, arterial: 70, intercity: 85, divided: 100, motorway: 110, motorwayPrivate: 110 },
+  moto: { urban: 50, arterial: 70, intercity: 80, divided: 90, motorway: 100, motorwayPrivate: 100 },
+  bus: { urban: 50, arterial: 60, intercity: 80, divided: 90, motorway: 100, motorwayPrivate: 100 },
+  truck: { urban: 50, arterial: 60, intercity: 80, divided: 85, motorway: 90, motorwayPrivate: 90 }
+};
+
+const TRAFFIC_SPEED_FACTORS = {
+  fluent: { urban: 0.92, arterial: 0.95, intercity: 0.96, divided: 0.97, motorway: 0.96, motorwayPrivate: 0.95 },
+  normal: { urban: 0.72, arterial: 0.80, intercity: 0.86, divided: 0.89, motorway: 0.90, motorwayPrivate: 0.89 },
+  heavy: { urban: 0.36, arterial: 0.44, intercity: 0.56, divided: 0.62, motorway: 0.66, motorwayPrivate: 0.68 }
+};
+
+export function computeDynamicSegmentSpeed({
+  currentKm = 0,
+  itinerary,
+  vehicleType = 'car',
+  cargoTons = 0,
+  trafficLevel = 'normal',
+  isTollFree = false,
+  prevSpeedKmh = null,
+  tickPhase = 0
+}) {
+  if (!itinerary) return { speedKmh: 0, speedLimitKmh: 50, roadType: 'urban' };
+
+  const totalKm = Math.max(0.2, Number(itinerary.totalDistanceKm) || 1);
+  const km = Math.max(0, Math.min(totalKm, Number(currentKm) || 0));
+  const distToEnd = Math.max(0, totalKm - km);
+
+  // Aktif adım & sıradaki adım
+  const steps = Array.isArray(itinerary.steps) ? itinerary.steps : [];
+  let stepIdx = 0;
+  for (let i = 0; i < steps.length; i++) {
+    if (km >= (steps[i].atKm || 0) - 0.01) stepIdx = i;
+  }
+  const curStep = steps[stepIdx] || {};
+  const nextStep = steps[stepIdx + 1] || null;
+  const distToNextKm = nextStep ? Math.max(0, (nextStep.atKm || 0) - km) : 999;
+
+  const stepText = `${curStep.title || ''} ${curStep.instruction || ''} ${curStep.roadOrLine || ''}`.toLocaleLowerCase('tr-TR');
+  const modeId = String(itinerary.modeId || '').toLowerCase();
+
+  // 1. Kara yolu dışı / toplu taşıma etapları (yürüyüş, uçak, YHT, vapur, metro, otobüs/minibüs)
+  const wave =
+    Math.sin(km * 0.85 + tickPhase * 0.09) * 0.55 +
+    Math.cos(km * 2.1 - tickPhase * 0.05) * 0.45;
+
+  let targetSpeed = null;
+  let limitKmh = 50;
+  let roadType = 'urban';
+
+  if (curStep.kind === 'arrive' && distToEnd <= 0.02) {
+    return { speedKmh: 0, speedLimitKmh: 30, roadType: 'urban' };
+  }
+
+  if (stepText.includes('yürü') || stepText.includes('aktarma yürüyüş')) {
+    targetSpeed = 5 + wave * 0.9;
+    limitKmh = 6;
+    roadType = 'walk';
+  } else if (curStep.kind === 'parking') {
+    targetSpeed = 14 + wave * 3;
+    limitKmh = 20;
+    roadType = 'parking';
+  } else if (curStep.kind === 'flight' || (modeId.includes('flight') && curStep.kind === 'transit')) {
+    const progress = km / totalKm;
+    const isClimbOrDescent = progress < 0.08 || progress > 0.92;
+    targetSpeed = isClimbOrDescent ? 310 + wave * 35 : 805 + wave * 25;
+    limitKmh = 850;
+    roadType = 'flight';
+  } else if (stepText.includes('yht') || stepText.includes('hızlı tren') || modeId.includes('train')) {
+    const nearStation = km < 3 || distToEnd < 3;
+    targetSpeed = nearStation ? 95 + wave * 12 : 232 + wave * 14;
+    limitKmh = 250;
+    roadType = 'train';
+  } else if (curStep.kind === 'ferry' || stepText.includes('vapur') || stepText.includes('budo') || stepText.includes('ido') || stepText.includes('feribot')) {
+    const nearPier = km < 0.8 || distToNextKm < 0.8 || distToEnd < 0.8;
+    targetSpeed = nearPier ? 15 + wave * 3 : 33 + wave * 4;
+    limitKmh = 40;
+    roadType = 'ferry';
+  } else if (
+    stepText.includes('metro') ||
+    stepText.includes('bursaray') ||
+    stepText.includes('marmaray') ||
+    stepText.includes('tramvay') ||
+    stepText.includes('izban') ||
+    stepText.includes('ankaray')
+  ) {
+    // Raylı sistem karayolu trafiğinden etkilenmez; durak yaklaşımlarında yavaşlar
+    const stationCycle = Math.abs(Math.sin((km / 1.35) * Math.PI));
+    const isTram = stepText.includes('tramvay');
+    const maxRail = isTram ? 44 : 68;
+    const minRail = isTram ? 16 : 24;
+    targetSpeed = minRail + stationCycle * (maxRail - minRail) + wave * 3;
+    limitKmh = isTram ? 50 : 75;
+    roadType = 'metro';
+  } else if (
+    curStep.kind === 'transit' &&
+    (stepText.includes('otobüs') || stepText.includes('minibüs') || stepText.includes('dolmuş'))
+  ) {
+    const isIntercityBus = totalKm > 45 && stepText.includes('şehirler arası');
+    const tf =
+      trafficLevel === 'heavy' ? 0.52 : trafficLevel === 'fluent' ? 0.94 : 0.78;
+    if (isIntercityBus) {
+      limitKmh = 100;
+      roadType = 'motorway';
+      targetSpeed = limitKmh * tf + wave * 5;
+    } else {
+      limitKmh = 50;
+      roadType = 'urban';
+      const stopCycle = 0.65 + 0.35 * Math.abs(Math.sin((km / 0.85) * Math.PI));
+      targetSpeed = Math.max(12, limitKmh * tf * stopCycle + wave * 4);
+    }
+  } else {
+    // 2. KARA YOLU ARAÇLARI (Otomobil, EV, Motosiklet, Panelvan, Kamyon/TIR, Otobüs, Taksi)
+    const vKey = TR_LEGAL_SPEED_LIMITS[vehicleType] ? vehicleType : 'car';
+    const limits = TR_LEGAL_SPEED_LIMITS[vKey];
+    const trafficMap = TRAFFIC_SPEED_FACTORS[trafficLevel] || TRAFFIC_SPEED_FACTORS.normal;
+
+    // İtinerary üzerinde özel işletme otoyolu / yüksek hızlı otoyol var mı?
+    const hasPrivateMotorwayOnRoute = steps.some((s) =>
+      /(o-5|o-7|o-21|o-33|kmo|kuzey marmara|osmangazi|1915|malkara)/i.test(
+        `${s.title || ''} ${s.roadOrLine || ''} ${s.instruction || ''}`
+      )
+    );
+
+    // Yol tipini hem mevcut adım metninden hem de rota konum bölgesinden çıkar
+    const urbanExitKm = totalKm > 35 ? 2.6 : totalKm > 14 ? 1.4 : 0.7;
+    const arterialBandKm = totalKm > 35 ? 7.0 : totalKm > 16 ? 3.5 : 1.5;
+
+    const isShortLocalStep = curStep.kind !== 'depart' && (Number(curStep.distanceKm) || 0) <= 4;
+
+    if (km < urbanExitKm || distToEnd < urbanExitKm) {
+      roadType = 'urban';
+    } else if (!isTollFree && /(o-5|o-7|o-21|o-33|kmo|kuzey marmara|osmangazi|1915)/i.test(stepText)) {
+      roadType = 'motorwayPrivate';
+    } else if (!isTollFree && /(o-4|o-3|o-2|o-1|o-30|o-31|o-32|o-52|otoyol|tem\b|e80\b|e881\b)/i.test(stepText)) {
+      roadType = 'motorway';
+    } else if (/(d-\d+|d\d{3}|e-5|devlet yolu|çevre yolu|bölünmüş)/i.test(stepText)) {
+      roadType = 'divided';
+    } else if (isShortLocalStep && /(sokak|sok\.|mah\.|meydan|çarşı)/i.test(stepText)) {
+      roadType = 'urban';
+    } else if (isShortLocalStep && /(bulvar|blv|cadde|cad\.|yolu)/i.test(stepText)) {
+      roadType = 'arterial';
+    } else if (km < arterialBandKm || distToEnd < arterialBandKm) {
+      roadType = 'arterial';
+    } else if (isTollFree) {
+      // Ücretsiz devlet yolu: bölünmüş yol (110) ↔ çift yönlü karayolu (90) ↔ ilçe geçişi (70)
+      const cyclePos = km % 46;
+      if (cyclePos > 41) roadType = 'arterial';
+      else if (cyclePos > 26) roadType = 'intercity';
+      else roadType = 'divided';
+    } else if (totalKm >= 30) {
+      // Uzun şehirler arası ücretli otoyol seyri (ara sıra viyadük / kavşak / bağlantı geçişleri)
+      const cyclePos = km % 68;
+      if (cyclePos > 63) roadType = 'divided';
+      else roadType = hasPrivateMotorwayOnRoute ? 'motorwayPrivate' : 'motorway';
+    } else if (totalKm >= 12) {
+      roadType = 'divided';
+    } else {
+      roadType = 'arterial';
+    }
+
+    limitKmh = limits[roadType] || 50;
+    const trafficFactor = trafficMap[roadType] || 0.85;
+
+    // Yüklü kamyon/otobüs rampa etkisi (organik yokuş iniş/çıkış dalgası)
+    const loadPenalty =
+      (vKey === 'truck' || vKey === 'bus') && Number(cargoTons) > 0
+        ? Math.min(0.11, (Number(cargoTons) / 26) * 0.08 * (0.5 + 0.5 * Math.sin(km * 0.25)))
+        : 0;
+
+    // Yoğun trafikte şehir içi dur-kalk dalgası
+    const stopAndGoFactor =
+      trafficLevel === 'heavy' && (roadType === 'urban' || roadType === 'arterial')
+        ? 0.72 + 0.28 * Math.sin(km * 3.8 + tickPhase * 0.14)
+        : 1;
+
+    const naturalDelta =
+      roadType === 'motorway' || roadType === 'motorwayPrivate'
+        ? wave * 6.5
+        : roadType === 'divided' || roadType === 'intercity'
+        ? wave * 5.5
+        : wave * 4.2;
+
+    targetSpeed = limitKmh * (trafficFactor - loadPenalty) * stopAndGoFactor + naturalDelta;
+
+    // Kalkış ivmelenmesi
+    if (km < 0.35) {
+      const ramp = 0.42 + (km / 0.35) * 0.58;
+      targetSpeed *= ramp;
+    }
+
+    // Gişe / Köprü geçişi yaklaşımı (HGS yavaşlama)
+    if (nextStep && nextStep.kind === 'toll' && distToNextKm < 1.1) {
+      const tollFactor = Math.max(0.28, distToNextKm / 1.1);
+      targetSpeed = Math.min(targetSpeed, 28 + (limitKmh - 28) * tollFactor);
+    }
+
+    // Kavşak / Dönüş / Çıkış yaklaşımı yavaşlaması
+    const nextMod = String(nextStep?.modifier || '').toLowerCase();
+    const isTurnOrExit =
+      nextStep &&
+      (nextMod.includes('left') ||
+        nextMod.includes('right') ||
+        nextMod.includes('uturn') ||
+        /(kavşak|dön|çıkış|ramp)/i.test(`${nextStep.title || ''} ${nextStep.instruction || ''}`));
+    if (isTurnOrExit && distToNextKm < 0.45) {
+      const turnCap = 26 + (distToNextKm / 0.45) * 34;
+      targetSpeed = Math.min(targetSpeed, turnCap);
+    }
+
+    // Varış noktası yavaşlaması
+    if (distToEnd < 0.45) {
+      const arriveCap = 14 + (distToEnd / 0.45) * 32;
+      targetSpeed = Math.min(targetSpeed, arriveCap);
+    }
+
+    // Yasal hız limitini aşmadan gerçekçi alt/üst sınır
+    const minSpeed = trafficLevel === 'heavy' ? 9 : 14;
+    targetSpeed = Math.max(minSpeed, Math.min(limitKmh, targetSpeed));
+  }
+
+  // Yumuşak ivmelenme / frenleme ataleti (ani sıçrama olmasın)
+  let finalSpeed = targetSpeed;
+  if (Number.isFinite(prevSpeedKmh) && prevSpeedKmh > 0) {
+    const diff = targetSpeed - prevSpeedKmh;
+    const maxStep = Math.abs(diff) > 35 ? 0.38 : 0.24;
+    finalSpeed = prevSpeedKmh + diff * maxStep;
+  }
+
+  return {
+    speedKmh: Math.max(0, Math.round(finalSpeed)),
+    speedLimitKmh: Math.round(limitKmh),
+    roadType
+  };
+}
+

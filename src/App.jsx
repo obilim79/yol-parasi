@@ -71,7 +71,8 @@ import {
 import {
   buildMultimodalItinerary,
   computeLiveTaximeterState,
-  projectGpsOntoRoute
+  projectGpsOntoRoute,
+  computeDynamicSegmentSpeed
 } from './utils/navigationEngine';
 import NavMapCanvas from './components/NavMapCanvas';
 import PlaceInput, {
@@ -295,6 +296,8 @@ export default function App() {
   const prevCrossedRef = useRef(0);
   const lastSpokenRef = useRef(null);
   const lastRerouteMsRef = useRef(0);
+  const liveSpeedRef = useRef(0);
+  const simTickRef = useRef(0);
 
   // MODALLAR
   const [showAnimModal, setShowAnimModal] = useState(false);
@@ -817,28 +820,52 @@ export default function App() {
     }
   }, [isNavigating, voiceEnabled, telemetry.currentStep, currentKm, isSimulating, isRealGpsTracking]);
 
-  // Canlı Sürüş Simülasyonu
+  // Canlı Sürüş Simülasyonu (Trafik + Araç Tipi + Yol Tipi + Hız Limitlerine Göre Dinamik Hız)
   useEffect(() => {
     if (!isNavigating || !isSimulating) return;
-    const avgKmPerSecReal = Math.max(
-      0.01,
-      itinerary.totalDistanceKm / Math.max(60, itinerary.totalDurationMin * 60)
-    );
-    setLiveSpeedKmh(Math.round(avgKmPerSecReal * 3600));
     const tickMs = 100;
+    const isTollFreeRoute = Boolean(selectedRouteAlt?.isTollFree);
+
     const timer = setInterval(() => {
+      simTickRef.current += 1;
       setCurrentKm((prev) => {
-        const next = prev + avgKmPerSecReal * simSpeed * (tickMs / 1000);
+        const dyn = computeDynamicSegmentSpeed({
+          currentKm: prev,
+          itinerary,
+          vehicleType: activeVehicle.vehicleType,
+          cargoTons: activeVehicle.cargoTons || 0,
+          trafficLevel,
+          isTollFree: isTollFreeRoute,
+          prevSpeedKmh: liveSpeedRef.current > 0 ? liveSpeedRef.current : null,
+          tickPhase: simTickRef.current
+        });
+
+        liveSpeedRef.current = dyn.speedKmh;
+        setLiveSpeedKmh(dyn.speedKmh);
+
+        const kmPerSec = Math.max(4, dyn.speedKmh) / 3600;
+        const next = prev + kmPerSec * simSpeed * (tickMs / 1000);
         if (next >= itinerary.totalDistanceKm) {
           setIsSimulating(false);
+          liveSpeedRef.current = 0;
           setLiveSpeedKmh(0);
           return itinerary.totalDistanceKm;
         }
         return next;
       });
     }, tickMs);
+
     return () => clearInterval(timer);
-  }, [isNavigating, isSimulating, simSpeed, itinerary.totalDistanceKm, itinerary.totalDurationMin]);
+  }, [
+    isNavigating,
+    isSimulating,
+    simSpeed,
+    itinerary,
+    activeVehicle.vehicleType,
+    activeVehicle.cargoTons,
+    trafficLevel,
+    selectedRouteAlt?.isTollFree
+  ]);
 
   // Gerçek GPS Takibi (watchPosition + Rota Dışı Yeniden Hesaplama!)
   const stopRealGpsTracking = useCallback(() => {
@@ -965,6 +992,8 @@ export default function App() {
     setPickMode(null);
     setIsNavigating(true);
     setCurrentKm(0);
+    liveSpeedRef.current = 0;
+    setLiveSpeedKmh(0);
     setIsSimulating(true);
     setSidebarOpen(false);
   };
@@ -2156,7 +2185,24 @@ export default function App() {
               max={Math.max(0.1, itinerary.totalDistanceKm)}
               step="0.1"
               value={currentKm}
-              onChange={(e) => setCurrentKm(Number(e.target.value))}
+              onChange={(e) => {
+                const nextKm = Number(e.target.value);
+                setCurrentKm(nextKm);
+                if (!isRealGpsTracking) {
+                  const dyn = computeDynamicSegmentSpeed({
+                    currentKm: nextKm,
+                    itinerary,
+                    vehicleType: activeVehicle.vehicleType,
+                    cargoTons: activeVehicle.cargoTons || 0,
+                    trafficLevel,
+                    isTollFree: Boolean(selectedRouteAlt?.isTollFree),
+                    prevSpeedKmh: null,
+                    tickPhase: simTickRef.current
+                  });
+                  liveSpeedRef.current = dyn.speedKmh;
+                  setLiveSpeedKmh(dyn.speedKmh);
+                }
+              }}
               className="w-full accent-orange-500 h-1.5"
             />
 
