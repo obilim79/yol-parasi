@@ -42,6 +42,7 @@ export default function NavMapCanvas({
   onCycleMapStyle,
   pickMode = null, // 'from' | 'to' | null
   autoFollow = true,
+  isRealGpsTracking = false,
   liveGpsPos = null, // { lat, lng, accuracy, heading, speedKmh }
   onCancelPickMode,
   onPickCoordOnMap,
@@ -399,16 +400,18 @@ export default function NavMapCanvas({
         radius: Math.min(200, Math.max(20, liveGpsPos.accuracy || 35)),
         color: '#0284c7',
         fillColor: '#38bdf8',
-        fillOpacity: 0.22,
+        fillOpacity: 0.2,
         weight: 1.5
       }).addTo(lGroup);
-      L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
-        radius: 6,
-        color: '#ffffff',
-        weight: 2.5,
-        fillColor: '#0284c7',
-        fillOpacity: 1
-      }).addTo(lGroup);
+      if (!isNavigating || !isRealGpsTracking) {
+        L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
+          radius: 6,
+          color: '#ffffff',
+          weight: 2.5,
+          fillColor: '#0284c7',
+          fillOpacity: 1
+        }).addTo(lGroup);
+      }
     }
 
     if (!isNavigating || !telemetry) return;
@@ -438,8 +441,26 @@ export default function NavMapCanvas({
     }
 
     const rawPos = telemetry.position;
-    const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-    const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+    let curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
+    let curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+
+    // Canlı GPS açıkken araç rotadan >45m açıktaysa gerçek uydu koordinatında aksın,
+    // rota üzerindeyse (<=45m) yol şeridine pürüzsüz otursun!
+    if (isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
+      if (!Number.isFinite(curLat) || !Number.isFinite(curLng)) {
+        curLat = liveGpsPos.lat;
+        curLng = liveGpsPos.lng;
+      } else {
+        const dLatM = (liveGpsPos.lat - curLat) * 111320;
+        const dLngM =
+          (liveGpsPos.lng - curLng) * 111320 * Math.max(0.2, Math.cos((curLat * Math.PI) / 180));
+        const gapMeters = Math.hypot(dLatM, dLngM);
+        if (gapMeters > 45) {
+          curLat = liveGpsPos.lat;
+          curLng = liveGpsPos.lng;
+        }
+      }
+    }
 
     // İlerideki noktaya göre yön açısı (gerçek navigasyon yön oku!)
     let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : smoothHeadingRef.current;
@@ -533,7 +554,7 @@ export default function NavMapCanvas({
         map.panTo([curLat, curLng], { animate: true, duration: 0.35 });
       }
     }
-  }, [leafletReady, isNavigating, telemetry, activeModeId, vehicleType, autoFollow, liveGpsPos, cameraMode]);
+  }, [leafletReady, isNavigating, isRealGpsTracking, telemetry, activeModeId, vehicleType, autoFollow, liveGpsPos, cameraMode]);
 
   // Navigasyon bitince 3D takip modunu sıfırla ve harita boyutunu yenile
   useEffect(() => {
@@ -670,7 +691,11 @@ export default function NavMapCanvas({
       {/* Sağ Alt Harita Kontrol Düğmeleri (3D Takip / Katman / Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
       <div
         className={`fixed right-3 ${
-          isNavigating ? 'bottom-64 sm:bottom-48 z-[960]' : 'bottom-24 sm:bottom-28 z-[800]'
+          isNavigating
+            ? isRealGpsTracking
+              ? 'bottom-32 sm:bottom-28 z-[960]'
+              : 'bottom-64 sm:bottom-48 z-[960]'
+            : 'bottom-24 sm:bottom-28 z-[800]'
         } flex flex-col items-end gap-2`}
       >
         {isNavigating && (

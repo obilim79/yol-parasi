@@ -127,22 +127,59 @@ export function interpolatePositionAtKm(polyline, cumKm, targetKm, totalDistance
 
 export function projectGpsOntoRoute(polyline, cumKm, gpsLat, gpsLng, totalDistanceKm) {
   if (!Array.isArray(polyline) || polyline.length < 2) {
-    return { snappedKm: 0, offRouteMeters: 0 };
+    return { snappedKm: 0, offRouteMeters: 0, snappedLat: gpsLat, snappedLng: gpsLng };
   }
-  let bestIdx = 0;
+  const polyTotal = Math.max(0.001, (Array.isArray(cumKm) && cumKm[cumKm.length - 1]) || 0.001);
+  const effTotalKm =
+    Number.isFinite(Number(totalDistanceKm)) && Number(totalDistanceKm) > 0
+      ? Number(totalDistanceKm)
+      : polyTotal;
+
   let bestDistKm = Infinity;
-  for (let i = 0; i < polyline.length; i++) {
-    const d = haversineKm(polyline[i][0], polyline[i][1], gpsLat, gpsLng);
+  let bestCumKm = 0;
+  let bestLat = polyline[0][0];
+  let bestLng = polyline[0][1];
+
+  const cosLat = Math.max(0.2, Math.cos((gpsLat * Math.PI) / 180));
+
+  // Sürekli segment projeksiyonu (düğüm noktalarına zıplamak yerine her 1 metrede pürüzsüz ilerler!)
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const aLat = polyline[i][0];
+    const aLng = polyline[i][1];
+    const bLat = polyline[i + 1][0];
+    const bLng = polyline[i + 1][1];
+
+    const dx = (bLng - aLng) * cosLat;
+    const dy = bLat - aLat;
+    const lenSq = dx * dx + dy * dy;
+
+    let t = 0;
+    if (lenSq > 1e-12) {
+      const px = (gpsLng - aLng) * cosLat;
+      const py = gpsLat - aLat;
+      t = Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq));
+    }
+
+    const projLat = aLat + t * (bLat - aLat);
+    const projLng = aLng + t * (bLng - aLng);
+    const d = haversineKm(projLat, projLng, gpsLat, gpsLng);
+
     if (d < bestDistKm) {
       bestDistKm = d;
-      bestIdx = i;
+      bestLat = projLat;
+      bestLng = projLng;
+      const cA = (Array.isArray(cumKm) && cumKm[i]) || 0;
+      const cB = (Array.isArray(cumKm) && cumKm[i + 1]) || cA;
+      bestCumKm = cA + t * (cB - cA);
     }
   }
-  const polyTotal = Math.max(0.001, cumKm[cumKm.length - 1]);
-  const snappedKm = (cumKm[bestIdx] / polyTotal) * totalDistanceKm;
+
+  const snappedKm = (bestCumKm / polyTotal) * effTotalKm;
   return {
-    snappedKm: Number(Math.max(0, Math.min(totalDistanceKm, snappedKm)).toFixed(2)),
-    offRouteMeters: Math.round(bestDistKm * 1000)
+    snappedKm: Number(Math.max(0, Math.min(effTotalKm, snappedKm)).toFixed(3)),
+    offRouteMeters: Math.round(bestDistKm * 1000),
+    snappedLat: bestLat,
+    snappedLng: bestLng
   };
 }
 

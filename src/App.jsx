@@ -140,6 +140,93 @@ function decodePolyline6Client(str) {
   return coords;
 }
 
+function translateClientModifierTr(mod = '') {
+  const m = String(mod || '').toLowerCase();
+  if (m === 'uturn') return 'U Dönüşü Yapın';
+  if (m === 'sharp right') return 'Keskin Sağa Dönün';
+  if (m === 'right') return 'Sağa Dönün';
+  if (m === 'slight right') return 'Hafif Sağa Yönelin';
+  if (m === 'sharp left') return 'Keskin Sola Dönün';
+  if (m === 'left') return 'Sola Dönün';
+  if (m === 'slight left') return 'Hafif Sola Yönelin';
+  return 'Düz Devam Edin';
+}
+
+function parseClientOsrmSteps(route, fallbackLat, fallbackLng) {
+  const steps = [];
+  let cumKm = 0;
+  for (const leg of route?.legs || []) {
+    for (const s of leg.steps || []) {
+      const m = s.maneuver || {};
+      const type = String(m.type || '').toLowerCase();
+      const mod = String(m.modifier || 'straight').toLowerCase();
+      const distKm = Number(((s.distance || 0) / 1000).toFixed(2));
+      const durMin = Number(((s.duration || 0) / 60).toFixed(1));
+      const roadLabel = [s.ref, s.name].filter(Boolean).join(' · ') || 'Ana Yol';
+      const loc = Array.isArray(m.location) ? m.location : [fallbackLng, fallbackLat];
+
+      let title = translateClientModifierTr(mod);
+      let instruction = `${title} — ${roadLabel}`;
+      let kind = 'turn';
+
+      if (type === 'depart') {
+        kind = 'depart';
+        title = 'Yola Çıkın';
+        instruction = `${roadLabel} yönünde ilerleyin`;
+      } else if (type === 'arrive') {
+        kind = 'arrive';
+        title = 'Hedefe Ulaştınız';
+        instruction = `${roadLabel} varış noktasına ulaştınız`;
+      } else if (type === 'roundabout' || type === 'rotary') {
+        const exit = m.exit ? `${m.exit}. Çıkıştan Dönün` : 'Kavşaktan Dönün';
+        title = exit;
+        instruction = `Döner kavşaktan ${m.exit ? `${m.exit}. çıkışa` : 'çıkışa'} — ${roadLabel}`;
+      } else if (type === 'on ramp' || type === 'merge') {
+        title = 'Otoyola / Ana Yola Katılın';
+        instruction = `${translateClientModifierTr(mod)} — ${roadLabel}`;
+      } else if (type === 'off ramp') {
+        title = 'Otoyol / Kavşak Çıkışı';
+        instruction = `${translateClientModifierTr(mod)} — ${roadLabel} çıkışından ayrılın`;
+      } else if (type === 'fork') {
+        title = mod.includes('left') ? 'Soldan Devam Edin' : 'Sağdan Devam Edin';
+        instruction = `Yol ayrımında ${mod.includes('left') ? 'sol' : 'sağ'} şeritte kalarak ${roadLabel} yönüne ilerleyin`;
+      } else if (type === 'new name' || type === 'continue') {
+        title = mod && mod !== 'straight' ? translateClientModifierTr(mod) : 'Düz Devam Edin';
+        instruction = `${roadLabel} boyunca ilerleyin`;
+      }
+
+      steps.push({
+        id: `osrm_c_${steps.length}`,
+        atKm: Number(cumKm.toFixed(2)),
+        distanceKm: distKm,
+        durationMin: durMin,
+        kind,
+        maneuverType: type || 'turn',
+        modifier: mod || 'straight',
+        title,
+        instruction,
+        roadOrLine: roadLabel,
+        lat: Number((loc[1] ?? fallbackLat).toFixed(6)),
+        lng: Number((loc[0] ?? fallbackLng).toFixed(6)),
+        checkpointCost: 0
+      });
+      cumKm += distKm;
+    }
+  }
+  return steps;
+}
+
+function mapClientValhallaModifier(type) {
+  if (type === 9) return 'slight right';
+  if (type === 10 || type === 20 || type === 18) return 'right';
+  if (type === 11) return 'sharp right';
+  if (type === 12 || type === 13) return 'uturn';
+  if (type === 14) return 'sharp left';
+  if (type === 15 || type === 21 || type === 19) return 'left';
+  if (type === 16) return 'slight left';
+  return 'straight';
+}
+
 function NavStepIcon({ step, className = 'w-6 h-6' }) {
   if (!step) return <Navigation className={className} />;
   if (step.kind === 'toll') return <ShieldCheck className={className} />;
@@ -148,6 +235,8 @@ function NavStepIcon({ step, className = 'w-6 h-6' }) {
   if (step.kind === 'parking') return <ParkingSquare className={className} />;
   if (step.kind === 'arrive') return <Flag className={className} />;
   if (step.kind === 'transit' || step.kind === 'transfer') return <Train className={className} />;
+  if (step.modifier && step.modifier.includes('uturn')) return <RotateCcw className={className} />;
+  if (step.maneuverType === 'roundabout' || step.maneuverType === 'rotary') return <RefreshCw className={className} />;
   if (step.modifier && step.modifier.includes('left')) return <CornerUpLeft className={className} />;
   if (step.modifier && step.modifier.includes('right')) return <CornerUpRight className={className} />;
   return <ArrowUp className={className} />;
@@ -484,7 +573,7 @@ export default function App() {
             distanceKm: Number((route.distance / 1000).toFixed(1)),
             durationMin: Math.max(2, Math.round(route.duration / 60)),
             polyline: coords,
-            steps: []
+            steps: parseClientOsrmSteps(route, fromPoint.lat, fromPoint.lng)
           });
         });
       }
@@ -502,7 +591,8 @@ export default function App() {
             distanceKm: Number((m.length || 0).toFixed(2)),
             durationMin: Number(((m.time || 0) / 60).toFixed(1)),
             kind: m.type <= 3 ? 'depart' : m.type <= 6 ? 'arrive' : 'turn',
-            modifier: 'straight',
+            maneuverType: m.type <= 3 ? 'depart' : m.type <= 6 ? 'arrive' : 'turn',
+            modifier: mapClientValhallaModifier(m.type),
             title: (m.instruction || 'Devam edin').split('.')[0].slice(0, 56),
             instruction: m.instruction || 'Devam edin',
             roadOrLine: (m.street_names || []).join(' · ') || 'Devlet Yolu',
@@ -780,6 +870,15 @@ export default function App() {
     [itinerary, currentKm]
   );
 
+  // Üst yönlendirme bandında & seste her zaman SIRADAKİ manevrayı (sağa/sola ok + sokak/cadde adı) göster
+  const bannerStep = useMemo(() => {
+    if (!telemetry) return null;
+    if (telemetry.nextStep && (telemetry.remainingKm > 0.03 || telemetry.currentStep?.kind === 'depart')) {
+      return telemetry.nextStep;
+    }
+    return telemetry.currentStep;
+  }, [telemetry]);
+
   // Rota veya mod değiştiğinde canlı sayacı sıfırla
   useEffect(() => {
     setCurrentKm(0);
@@ -820,7 +919,7 @@ export default function App() {
   // Türkçe Sesli Yol Tarifi
   useEffect(() => {
     if (!isNavigating || !voiceEnabled || typeof window === 'undefined' || !window.speechSynthesis) return;
-    const step = telemetry.currentStep;
+    const step = bannerStep || telemetry.currentStep;
     if (!step || lastSpokenRef.current === step.id) return;
     if (currentKm === 0 && !isSimulating && !isRealGpsTracking) return;
 
@@ -835,7 +934,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [isNavigating, voiceEnabled, telemetry.currentStep, currentKm, isSimulating, isRealGpsTracking]);
+  }, [isNavigating, voiceEnabled, bannerStep, telemetry.currentStep, currentKm, isSimulating, isRealGpsTracking]);
 
   // Canlı Sürüş Simülasyonu (Trafik + Araç Tipi + Yol Tipi + Hız Limitlerine Göre Dinamik Hız)
   useEffect(() => {
@@ -964,7 +1063,8 @@ export default function App() {
           curItin.polyline,
           curItin.cumKm,
           latitude,
-          longitude
+          longitude,
+          curItin.totalDistanceKm
         );
 
         // İlk GPS kilidi: kullanıcı mevcut rotadan >400m uzaktaysa kalkışı gerçek konumuna taşı
@@ -1454,6 +1554,7 @@ export default function App() {
         }
         pickMode={pickMode}
         autoFollow={autoFollow}
+        isRealGpsTracking={isRealGpsTracking}
         liveGpsPos={liveGpsPos}
         onCancelPickMode={() => setPickMode(null)}
         onPickCoordOnMap={handleMapPointUpdate}
@@ -2389,29 +2490,36 @@ export default function App() {
       {isNavigating && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-32px)] max-w-xl">
           <div className="rounded-2xl bg-slate-950/95 border border-emerald-500/40 text-white shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-xl">
-            <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <NavStepIcon step={telemetry.currentStep} className="w-7 h-7" />
+            <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-emerald-600/30">
+              <NavStepIcon step={bannerStep} className="w-7 h-7" />
             </div>
 
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
-                <span>
+              <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
+                {isRealGpsTracking && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-300 shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                    GPS
+                  </span>
+                )}
+                <span className="shrink-0">
                   {telemetry.nextStep && Number.isFinite(telemetry.distanceToNextEventKm)
                     ? `${formatDistTr(telemetry.distanceToNextEventKm)} sonra`
-                    : 'Hedefe Yaklaşıldı'}
+                    : 'Hedefe Ulaştınız'}
                 </span>
                 <span>•</span>
                 <span className="truncate">
-                  {navSourceMode === 'alternatif'
-                    ? activeSmartAlternative?.title || 'Alternatif Rota'
-                    : selectedRouteAlt?.label || activeOption?.shortLabel}
+                  {bannerStep?.roadOrLine ||
+                    (navSourceMode === 'alternatif'
+                      ? activeSmartAlternative?.title || 'Alternatif Rota'
+                      : selectedRouteAlt?.label || activeOption?.shortLabel)}
                 </span>
               </div>
               <div className="text-sm font-black truncate mt-0.5">
-                {telemetry.currentStep?.title || 'Yola Çıkın'}
+                {bannerStep?.title || 'Yola Çıkın'}
               </div>
               <div className="text-[11px] text-slate-300 truncate">
-                {telemetry.currentStep?.instruction}
+                {bannerStep?.instruction || bannerStep?.roadOrLine || ''}
               </div>
             </div>
 
@@ -2449,13 +2557,17 @@ export default function App() {
         </div>
       )}
 
-      {/* 4. CANLI NAVİGASYON ALT TAKSİMETRE HUD'U (TAHMİNİ vs GERÇEKLEŞEN + HIZ) */}
+      {/* 4. CANLI NAVİGASYON ALT TAKSİMETRE HUD'U (GERÇEK GPS'TE KOMPAKT & SADE, SİMÜLASYONDA TAM KONTROL) */}
       {isNavigating && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-24px)] max-w-2xl">
-          <div className="rounded-3xl bg-slate-950/95 border border-slate-800 text-white shadow-2xl p-4 space-y-3 backdrop-blur-xl">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+        <div className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-24px)] max-w-2xl">
+          <div
+            className={`bg-slate-950/95 border border-slate-800 text-white shadow-2xl backdrop-blur-xl ${
+              isRealGpsTracking ? 'rounded-2xl px-3.5 py-2.5 space-y-2' : 'rounded-3xl p-4 space-y-3'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 flex flex-wrap items-center gap-1.5">
                   <span>Gerçekleşen Maliyet</span>
                   <span className="text-slate-400 font-bold">
                     · Tahmin:{' '}
@@ -2465,8 +2577,23 @@ export default function App() {
                     ).toLocaleString('tr-TR')}{' '}
                     ₺
                   </span>
+                  {isRealGpsTracking && (
+                    <button
+                      type="button"
+                      onClick={toggleRealGpsTracking}
+                      title="Canlı GPS Takibini Durdur"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white normal-case tracking-normal transition"
+                    >
+                      <LocateFixed className="w-2.5 h-2.5" />
+                      GPS Aktif
+                    </button>
+                  )}
                 </div>
-                <div className="text-3xl font-black tabular-nums text-emerald-400 leading-tight">
+                <div
+                  className={`${
+                    isRealGpsTracking ? 'text-2xl sm:text-3xl' : 'text-3xl'
+                  } font-black tabular-nums text-emerald-400 leading-tight`}
+                >
                   {(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR', {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2
@@ -2475,7 +2602,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-2.5 text-right">
+              <div className="grid grid-cols-4 gap-2 sm:gap-2.5 text-right shrink-0">
                 <div>
                   <div className="text-[10px] text-slate-400 font-bold">Hız</div>
                   <div className="text-sm font-black tabular-nums text-white">
@@ -2503,116 +2630,135 @@ export default function App() {
               </div>
             </div>
 
-            <input
-              type="range"
-              min="0"
-              max={Math.max(0.1, itinerary.totalDistanceKm)}
-              step="0.1"
-              value={currentKm}
-              onChange={(e) => {
-                const nextKm = Number(e.target.value);
-                setCurrentKm(nextKm);
-                if (!isRealGpsTracking) {
-                  const dyn = computeDynamicSegmentSpeed({
-                    currentKm: nextKm,
-                    itinerary,
-                    vehicleType: activeVehicle.vehicleType,
-                    cargoTons: activeVehicle.cargoTons || 0,
-                    trafficLevel,
-                    isTollFree: Boolean(selectedRouteAlt?.isTollFree),
-                    prevSpeedKmh: null,
-                    tickPhase: simTickRef.current
-                  });
-                  liveSpeedRef.current = dyn.speedKmh;
-                  setLiveSpeedKmh(dyn.speedKmh);
-                }
-              }}
-              className="w-full accent-orange-500 h-1.5"
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
-                  Yakıt:{' '}
-                  <b className="text-emerald-400">
-                    {Math.round(Number(telemetry.liveFuelOrMeterCost) || 0).toLocaleString('tr-TR')} ₺
-                  </b>
-                </span>
-                <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
-                  Gişe/Bilet:{' '}
-                  <b className="text-amber-400">
-                    {Math.round(
-                      (Number(telemetry.liveTollAndFerryCost) || 0) +
-                        (Number(telemetry.liveTicketCost) || 0) +
-                        (Number(telemetry.liveParkingCost) || 0)
-                    ).toLocaleString('tr-TR')}{' '}
-                    ₺
-                  </b>
-                </span>
+            {isRealGpsTracking ? (
+              /* Gerçek GPS modunda yalnızca ince Yol Çizelge Doğrusu — altındaki simülasyon kontrolleri gizli! */
+              <div
+                className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"
+                role="progressbar"
+                aria-label="Yol Çizelge Doğrusu"
+                aria-valuenow={Math.round(Number(telemetry.progressPct) || 0)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, Number(telemetry.progressPct) || 0))}%` }}
+                />
               </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopRealGpsTracking();
-                    setIsSimulating((s) => !s);
+            ) : (
+              <>
+                <input
+                  type="range"
+                  min="0"
+                  max={Math.max(0.1, itinerary.totalDistanceKm)}
+                  step="0.1"
+                  value={currentKm}
+                  onChange={(e) => {
+                    const nextKm = Number(e.target.value);
+                    setCurrentKm(nextKm);
+                    if (!isRealGpsTracking) {
+                      const dyn = computeDynamicSegmentSpeed({
+                        currentKm: nextKm,
+                        itinerary,
+                        vehicleType: activeVehicle.vehicleType,
+                        cargoTons: activeVehicle.cargoTons || 0,
+                        trafficLevel,
+                        isTollFree: Boolean(selectedRouteAlt?.isTollFree),
+                        prevSpeedKmh: null,
+                        tickPhase: simTickRef.current
+                      });
+                      liveSpeedRef.current = dyn.speedKmh;
+                      setLiveSpeedKmh(dyn.speedKmh);
+                    }
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
-                    isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
-                  }`}
-                >
-                  {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  {isSimulating ? 'Duraklat' : 'Sür'}
-                </button>
+                  className="w-full accent-orange-500 h-1.5"
+                />
 
-                <button
-                  type="button"
-                  onClick={toggleRealGpsTracking}
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border ${
-                    isRealGpsTracking
-                      ? 'bg-sky-600 border-sky-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-sky-400'
-                  }`}
-                >
-                  <LocateFixed className="w-3.5 h-3.5" />
-                  {isRealGpsTracking ? 'GPS Aktif' : 'Gerçek GPS'}
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
+                      Yakıt:{' '}
+                      <b className="text-emerald-400">
+                        {Math.round(Number(telemetry.liveFuelOrMeterCost) || 0).toLocaleString('tr-TR')} ₺
+                      </b>
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
+                      Gişe/Bilet:{' '}
+                      <b className="text-amber-400">
+                        {Math.round(
+                          (Number(telemetry.liveTollAndFerryCost) || 0) +
+                            (Number(telemetry.liveTicketCost) || 0) +
+                            (Number(telemetry.liveParkingCost) || 0)
+                        ).toLocaleString('tr-TR')}{' '}
+                        ₺
+                      </b>
+                    </span>
+                  </div>
 
-                <select
-                  value={simSpeed}
-                  onChange={(e) => setSimSpeed(Number(e.target.value))}
-                  aria-label="Simülasyon Hızı"
-                  className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
-                >
-                  <option value={1}>1x</option>
-                  <option value={10}>10x</option>
-                  <option value={30}>30x</option>
-                  <option value={80}>80x</option>
-                </select>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopRealGpsTracking();
+                        setIsSimulating((s) => !s);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                        isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      {isSimulating ? 'Duraklat' : 'Sür'}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCurrentKm(0);
-                    setIsSimulating(false);
-                  }}
-                  title="Sıfırla"
-                  className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
+                    <button
+                      type="button"
+                      onClick={toggleRealGpsTracking}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border ${
+                        isRealGpsTracking
+                          ? 'bg-sky-600 border-sky-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-sky-400'
+                      }`}
+                    >
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      {isRealGpsTracking ? 'GPS Aktif' : 'Gerçek GPS'}
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setShowAnimModal(true)}
-                  title="Animasyon / GIF"
-                  className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
-                >
-                  <Film className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+                    <select
+                      value={simSpeed}
+                      onChange={(e) => setSimSpeed(Number(e.target.value))}
+                      aria-label="Simülasyon Hızı"
+                      className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
+                    >
+                      <option value={1}>1x</option>
+                      <option value={10}>10x</option>
+                      <option value={30}>30x</option>
+                      <option value={80}>80x</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentKm(0);
+                        setIsSimulating(false);
+                      }}
+                      title="Sıfırla"
+                      className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowAnimModal(true)}
+                      title="Animasyon / GIF"
+                      className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
