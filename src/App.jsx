@@ -298,6 +298,11 @@ export default function App() {
   const lastRerouteMsRef = useRef(0);
   const liveSpeedRef = useRef(0);
   const simTickRef = useRef(0);
+  const itineraryRef = useRef(null);
+  const prevGpsFixRef = useRef(null);
+  const gpsFirstFixRef = useRef(false);
+  const gpsStageRef = useRef('high');
+  const wakeLockRef = useRef(null);
 
   // MODALLAR
   const [showAnimModal, setShowAnimModal] = useState(false);
@@ -867,55 +872,122 @@ export default function App() {
     selectedRouteAlt?.isTollFree
   ]);
 
-  // Gerçek GPS Takibi (watchPosition + Rota Dışı Yeniden Hesaplama!)
+  // Her renderda güncel rotayı ref'te tut (watchPosition eski rotada takılı kalmasın!)
+  itineraryRef.current = itinerary;
+
+  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Rota Dışı Yeniden Hesaplama + WakeLock)
   const stopRealGpsTracking = useCallback(() => {
     if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(gpsWatchRef.current);
       gpsWatchRef.current = null;
     }
+    if (wakeLockRef.current) {
+      try {
+        wakeLockRef.current.release();
+      } catch {
+        // ignore
+      }
+      wakeLockRef.current = null;
+    }
+    prevGpsFixRef.current = null;
+    gpsFirstFixRef.current = false;
     setIsRealGpsTracking(false);
   }, []);
 
   useEffect(() => () => stopRealGpsTracking(), [stopRealGpsTracking]);
 
-  const toggleRealGpsTracking = () => {
-    if (isRealGpsTracking) {
-      stopRealGpsTracking();
-      return;
-    }
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      showToast('warn', 'Bu tarayıcıda canlı GPS izleme desteklenmiyor — Simülasyon modunu kullanabilirsiniz.');
-      return;
-    }
-    setIsSimulating(false);
-    setIsRealGpsTracking(true);
-    gpsWatchRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
+  const startGpsWatchWithOptions = useCallback(
+    (highAccuracy) => {
+      if (gpsWatchRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchRef.current);
+        gpsWatchRef.current = null;
+      }
+      gpsStageRef.current = highAccuracy ? 'high' : 'low';
+
+      const handleGpsSuccess = (pos) => {
         const { latitude, longitude, accuracy, heading, speed } = pos.coords;
-        const kmh = Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : 0;
+        const nowMs = pos.timestamp || Date.now();
+        const prevFix = prevGpsFixRef.current;
+
+        // 1. Gerçek hız & yön: iOS Safari speed/heading null döndürürse ardışık GPS noktalarından hesapla
+        let kmh = Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : null;
+        let resolvedHeading =
+          Number.isFinite(heading) && heading >= 0 && heading <= 360 ? heading : undefined;
+
+        if (prevFix) {
+          const movedKm = calculateHaversineKm(prevFix.lat, prevFix.lng, latitude, longitude);
+          const movedMeters = movedKm * 1000;
+          const dtSec = Math.max(0.5, (nowMs - prevFix.ts) / 1000);
+          if (kmh === null) {
+            kmh = movedMeters >= 2.5 ? Math.min(220, Math.round((movedKm / dtSec) * 3600)) : 0;
+          }
+          if (resolvedHeading === undefined && movedMeters >= 4) {
+            const toRad = (d) => (d * Math.PI) / 180;
+            const y = Math.sin(toRad(longitude - prevFix.lng)) * Math.cos(toRad(latitude));
+            const x =
+              Math.cos(toRad(prevFix.lat)) * Math.sin(toRad(latitude)) -
+              Math.sin(toRad(prevFix.lat)) *
+                Math.cos(toRad(latitude)) *
+                Math.cos(toRad(longitude - prevFix.lng));
+            resolvedHeading = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+          }
+        }
+        if (kmh === null) kmh = 0;
+
+        prevGpsFixRef.current = { lat: latitude, lng: longitude, ts: nowMs };
+        liveSpeedRef.current = kmh;
         setLiveSpeedKmh(kmh);
         setLiveGpsPos({
           lat: latitude,
           lng: longitude,
-          accuracy,
-          heading: Number.isFinite(heading) ? heading : undefined,
+          accuracy: Math.round(accuracy || 25),
+          heading: resolvedHeading,
           speedKmh: kmh
         });
+
+        const curItin = itineraryRef.current;
+        if (!curItin) return;
+
         const projected = projectGpsOntoRoute(
-          itinerary.polyline,
-          itinerary.cumKm,
+          curItin.polyline,
+          curItin.cumKm,
           latitude,
           longitude
         );
+
+        // İlk GPS kilidi: kullanıcı mevcut rotadan >400m uzaktaysa kalkışı gerçek konumuna taşı
+        if (!gpsFirstFixRef.current) {
+          gpsFirstFixRef.current = true;
+          showToast(
+            'ok',
+            `Canlı GPS bağlandı (±${Math.round(accuracy || 20)} m hassasiyet) — hareket ettikçe maliyet artacak!`
+          );
+          if (projected && projected.offRouteMeters > 400) {
+            lastRerouteMsRef.current = Date.now();
+            reverseGeocodeAny(latitude, longitude)
+              .then((loc) => {
+                setFromPoint({ ...loc, lat: Number(latitude.toFixed(6)), lng: Number(longitude.toFixed(6)) });
+              })
+              .catch(() => {
+                setFromPoint((p) => ({
+                  ...p,
+                  lat: Number(latitude.toFixed(6)),
+                  lng: Number(longitude.toFixed(6))
+                }));
+              });
+            return;
+          }
+        }
+
         if (projected && Number.isFinite(projected.snappedKm)) {
           setCurrentKm(projected.snappedKm);
-          // Rotadan >200 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla!
+          // Rotadan >250 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla
           if (
-            projected.offRouteMeters > 200 &&
+            projected.offRouteMeters > 250 &&
             Date.now() - lastRerouteMsRef.current > 15000
           ) {
             lastRerouteMsRef.current = Date.now();
-            showToast('info', 'Rotadan çıkıldı — yeni konumunuzdan rota yeniden hesaplanıyor...');
+            showToast('info', 'Rotadan çıkıldı — gerçek konumunuzdan rota yeniden hesaplanıyor...');
             setFromPoint((prev) => ({
               ...prev,
               lat: Number(latitude.toFixed(6)),
@@ -923,17 +995,78 @@ export default function App() {
             }));
           }
         }
-      },
-      () => {
-        stopRealGpsTracking();
-        showToast(
-          'warn',
-          'Canlı GPS sinyali alınamadı — Haritada canlı takip için Sürüş Simülasyonu başlatıldı.'
-        );
-        setIsSimulating(true);
-      },
-      { enableHighAccuracy: true, timeout: 9000, maximumAge: 3000 }
-    );
+      };
+
+      const handleGpsError = (err) => {
+        if (err?.code === 1) {
+          // Kullanıcı konum iznini açıkça reddetti
+          stopRealGpsTracking();
+          showToast(
+            'warn',
+            'Konum izni kapalı! iPhone: Ayarlar → Safari → Konum (İzin Ver) · Android: Site Ayarları → Konum.'
+          );
+          return;
+        }
+        // Geçici uydu gecikmesi (code 2 veya 3): GPS'i kapatma, Wi-Fi/baz istasyonu destekli moda geç!
+        if (gpsStageRef.current === 'high') {
+          showToast(
+            'info',
+            'Uydu sinyali zayıf — Wi-Fi/Ağ destekli canlı GPS ile yeniden bağlanılıyor...'
+          );
+          startGpsWatchWithOptions(false);
+        } else {
+          showToast(
+            'warn',
+            'GPS sinyali zayıf (kapalı alan olabilir) — açık alana çıktığınızda otomatik kilitlenecek.'
+          );
+        }
+      };
+
+      gpsWatchRef.current = navigator.geolocation.watchPosition(
+        handleGpsSuccess,
+        handleGpsError,
+        highAccuracy
+          ? { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+          : { enableHighAccuracy: false, timeout: 30000, maximumAge: 15000 }
+      );
+    },
+    [stopRealGpsTracking, showToast]
+  );
+
+  const toggleRealGpsTracking = async () => {
+    if (isRealGpsTracking) {
+      stopRealGpsTracking();
+      showToast('info', 'Canlı GPS durduruldu.');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      showToast('warn', 'Bu tarayıcıda canlı GPS izleme desteklenmiyor.');
+      return;
+    }
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      showToast(
+        'warn',
+        'Tarayıcı güvenliği gereği Gerçek GPS yalnızca HTTPS (güvenli bağlantı) üzerinden çalışır.'
+      );
+      return;
+    }
+
+    setIsSimulating(false);
+    setIsRealGpsTracking(true);
+    gpsFirstFixRef.current = false;
+    prevGpsFixRef.current = null;
+    showToast('info', 'Canlı GPS uydusu bağlanıyor... Lütfen konum iznini onaylayın.');
+
+    // Sürüş sırasında ekran kapanmasın (destekleyen telefonlarda Screen Wake Lock)
+    try {
+      if (navigator.wakeLock?.request) {
+        wakeLockRef.current = await navigator.wakeLock.request('screen');
+      }
+    } catch {
+      // ignore unsupported wakeLock
+    }
+
+    startGpsWatchWithOptions(true);
   };
 
   // Haritadan Tıklama veya Pin Sürükleme ile Konum Güncelleme

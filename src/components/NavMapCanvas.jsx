@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Maximize2, LocateFixed, X, Layers } from 'lucide-react';
+import { Crosshair, Maximize2, LocateFixed, X, Layers, Navigation2, Compass } from 'lucide-react';
 
 // ============================================================================
-// TAM EKRAN GERÇEK NAVİGASYON HARİTASI (iOS/SAFARI UYUMLU · 3 KATMAN · ALTERNATİF YOLLAR)
+// TAM EKRAN GERÇEK NAVİGASYON HARİTASI (iOS/SAFARI UYUMLU · 3 KATMAN · 3D TAKİP)
 // ============================================================================
 function computeBearingDeg(lat1, lng1, lat2, lng2) {
   const toRad = (d) => (d * Math.PI) / 180;
@@ -11,6 +11,18 @@ function computeBearingDeg(lat1, lng1, lat2, lng2) {
     Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
     Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function smoothAngleDeg(prevDeg, targetDeg, alpha = 0.28) {
+  const delta = ((targetDeg - prevDeg + 540) % 360) - 180;
+  return prevDeg + delta * alpha;
+}
+
+function offsetCoordAhead(lat, lng, headingDeg, meters = 160) {
+  const rad = (headingDeg * Math.PI) / 180;
+  const dLat = (meters * Math.cos(rad)) / 111320;
+  const dLng = (meters * Math.sin(rad)) / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  return [lat + dLat, lng + dLng];
 }
 
 export default function NavMapCanvas({
@@ -45,6 +57,10 @@ export default function NavMapCanvas({
   const liveLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
   const prevNavigatingRef = useRef(false);
+  const smoothHeadingRef = useRef(0);
+
+  const [cameraMode, setCameraMode] = useState('north2d'); // 'north2d' | 'chase3d'
+  const [smoothHeadingDeg, setSmoothHeadingDeg] = useState(0);
 
   const pickModeRef = useRef(pickMode);
   pickModeRef.current = pickMode;
@@ -403,12 +419,21 @@ export default function NavMapCanvas({
     const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
 
     // İlerideki noktaya göre yön açısı (gerçek navigasyon yön oku!)
-    let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : 0;
+    let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : smoothHeadingRef.current;
     if (!Number.isFinite(liveGpsPos?.heading) && Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
-      const nextPt = telemetry.remainingPolyline[1];
+      // 3-4 nokta ilerisine bakarak yumuşak yol açısı al
+      const lookIdx = Math.min(telemetry.remainingPolyline.length - 1, 3);
+      const nextPt = telemetry.remainingPolyline[lookIdx] || telemetry.remainingPolyline[1];
       if (Number.isFinite(curLat) && Number.isFinite(curLng) && nextPt) {
         headingDeg = computeBearingDeg(curLat, curLng, nextPt[0], nextPt[1]);
       }
+    }
+
+    const nextSmoothHeading = smoothAngleDeg(smoothHeadingRef.current, headingDeg, 0.3);
+    smoothHeadingRef.current = nextSmoothHeading;
+    const isChase3d = isNavigating && cameraMode === 'chase3d';
+    if (isChase3d) {
+      setSmoothHeadingDeg(nextSmoothHeading);
     }
 
     const emoji =
@@ -429,37 +454,112 @@ export default function NavMapCanvas({
     const liveCostStr = `${Math.round(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR')} ₺`;
     const liveKmStr = `${(Number(telemetry.currentKm) || 0).toFixed(1).replace('.', ',')} km`;
 
-    const vehicleIcon = L.divIcon({
-      className: 'yp-live-vehicle',
-      html: `
-        <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-72%);pointer-events:none;">
-          <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.85);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.5);margin-bottom:5px;font-variant-numeric:tabular-nums;">
-            ${liveCostStr} · ${liveKmStr}
-          </div>
-          <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
-            <div style="position:absolute;inset:-4px;transform:rotate(${Math.round(headingDeg)}deg);display:flex;justify-content:center;">
-              <div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:11px solid #f97316;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.6));"></div>
+    // 3D Takip modunda harita araç yönüne (-heading) döndüğü için işaretçiyi (+heading) karşı-döndür:
+    // Böylece Google Maps'teki gibi mavi navigasyon oku hep YUKARI bakar ve maliyet balonu yatay kalır!
+    const vehicleIcon = isChase3d
+      ? L.divIcon({
+          className: 'yp-live-vehicle',
+          html: `
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-62%) rotate(${Math.round(nextSmoothHeading)}deg);pointer-events:none;">
+              <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.9);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.55);margin-bottom:6px;font-variant-numeric:tabular-nums;">
+                ${liveCostStr} · ${liveKmStr}
+              </div>
+              <div style="width:46px;height:46px;border-radius:9999px;background:rgba(255,255,255,0.95);border:3px solid #2563eb;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 22px rgba(37,99,235,0.55);">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="#2563eb" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M12 2L4.5 20.29L5.21 21L12 18L18.79 21L19.5 20.29L12 2Z" />
+                </svg>
+              </div>
             </div>
-            <div style="width:36px;height:36px;border-radius:9999px;background:#0f172a;border:3px solid #f97316;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 6px 18px rgba(249,115,22,0.55);">
-              ${emoji}
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0]
+        })
+      : L.divIcon({
+          className: 'yp-live-vehicle',
+          html: `
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-72%);pointer-events:none;">
+              <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.85);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.5);margin-bottom:5px;font-variant-numeric:tabular-nums;">
+                ${liveCostStr} · ${liveKmStr}
+              </div>
+              <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
+                <div style="position:absolute;inset:-4px;transform:rotate(${Math.round(headingDeg)}deg);display:flex;justify-content:center;">
+                  <div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:11px solid #f97316;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.6));"></div>
+                </div>
+                <div style="width:36px;height:36px;border-radius:9999px;background:#0f172a;border:3px solid #f97316;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 6px 18px rgba(249,115,22,0.55);">
+                  ${emoji}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      `,
-      iconSize: [0, 0],
-      iconAnchor: [0, 0]
-    });
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0]
+        });
 
     if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
       L.marker([curLat, curLng], { icon: vehicleIcon, zIndexOffset: 1000 }).addTo(lGroup);
-      if (autoFollow) {
+      if (isChase3d) {
+        // Aracın arkasından ileriye bakan Google Maps takip görünümü (odağı ~170m ileriye al)
+        const ahead = offsetCoordAhead(curLat, curLng, nextSmoothHeading, 170);
+        const curZoom = map.getZoom();
+        if (curZoom < 15) {
+          map.setView(ahead, 16, { animate: true, duration: 0.35 });
+        } else {
+          map.panTo(ahead, { animate: true, duration: 0.25 });
+        }
+      } else if (autoFollow) {
         map.panTo([curLat, curLng], { animate: true, duration: 0.35 });
       }
     }
-  }, [leafletReady, isNavigating, telemetry, activeModeId, vehicleType, autoFollow, liveGpsPos]);
+  }, [leafletReady, isNavigating, telemetry, activeModeId, vehicleType, autoFollow, liveGpsPos, cameraMode]);
+
+  // Navigasyon bitince 3D takip modunu sıfırla ve harita boyutunu yenile
+  useEffect(() => {
+    if (!isNavigating && cameraMode !== 'north2d') {
+      setCameraMode('north2d');
+      setSmoothHeadingDeg(0);
+    }
+  }, [isNavigating, cameraMode]);
+
+  useEffect(() => {
+    if (!mapRef.current) return;
+    const t = setTimeout(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+    }, 120);
+    return () => clearTimeout(t);
+  }, [cameraMode, isNavigating]);
+
+  const handleToggleCameraMode = () => {
+    setCameraMode((prev) => {
+      const next = prev === 'chase3d' ? 'north2d' : 'chase3d';
+      if (next === 'chase3d') {
+        if (!autoFollow && onToggleAutoFollow) onToggleAutoFollow();
+        const rawPos = telemetry?.position;
+        const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
+        const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+        if (mapRef.current && Number.isFinite(curLat) && Number.isFinite(curLng)) {
+          const ahead = offsetCoordAhead(curLat, curLng, smoothHeadingRef.current, 170);
+          setSmoothHeadingDeg(smoothHeadingRef.current);
+          mapRef.current.setView(ahead, 16, { animate: true, duration: 0.45 });
+        }
+      } else if (mapRef.current) {
+        setSmoothHeadingDeg(0);
+        const rawPos = telemetry?.position;
+        const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
+        const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+        if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
+          mapRef.current.setView([curLat, curLng], 14, { animate: true, duration: 0.35 });
+        }
+      }
+      return next;
+    });
+  };
 
   const handleFitRoute = () => {
     if (!mapRef.current || !window.L) return;
+    if (cameraMode === 'chase3d') {
+      setCameraMode('north2d');
+      setSmoothHeadingDeg(0);
+    }
     const poly =
       Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2
         ? itinerary.polyline
@@ -481,15 +581,40 @@ export default function NavMapCanvas({
 
   const mapStyleLabel =
     mapStyle === 'dark' ? 'Koyu' : mapStyle === 'satellite' ? 'Uydu' : 'Yol';
+  const isChase3d = isNavigating && cameraMode === 'chase3d';
 
   return (
-    <div className="fixed inset-0 z-0 select-none">
+    <div className="fixed inset-0 z-0 select-none overflow-hidden bg-slate-900">
       <div
-        ref={containerRef}
-        className={`w-full h-full ${darkMode ? 'dark-map-controls' : ''} ${
-          pickMode ? 'cursor-crosshair' : ''
-        }`}
-      />
+        style={
+          isChase3d
+            ? {
+                position: 'absolute',
+                inset: '-32%',
+                width: '164%',
+                height: '164%',
+                transformOrigin: '50% 56%',
+                transform: `perspective(920px) rotateX(34deg) rotateZ(${(-smoothHeadingDeg).toFixed(1)}deg)`,
+                transition: 'transform 260ms linear',
+                willChange: 'transform'
+              }
+            : {
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                transform: 'none',
+                transition: 'transform 260ms ease-out'
+              }
+        }
+      >
+        <div
+          ref={containerRef}
+          className={`w-full h-full ${darkMode ? 'dark-map-controls' : ''} ${
+            pickMode ? 'cursor-crosshair' : ''
+          }`}
+        />
+      </div>
 
       {/* Haritadan Nokta Seçim Modu Üst Bandı */}
       {pickMode && (
@@ -515,8 +640,41 @@ export default function NavMapCanvas({
         </div>
       )}
 
-      {/* Sağ Alt Harita Kontrol Düğmeleri (Katman / Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
-      <div className="fixed right-3 bottom-24 sm:bottom-28 z-[800] flex flex-col gap-2">
+      {/* Sağ Alt Harita Kontrol Düğmeleri (3D Takip / Katman / Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
+      <div
+        className={`fixed right-3 ${
+          isNavigating ? 'bottom-64 sm:bottom-48 z-[960]' : 'bottom-24 sm:bottom-28 z-[800]'
+        } flex flex-col items-end gap-2`}
+      >
+        {isNavigating && (
+          <button
+            type="button"
+            onClick={handleToggleCameraMode}
+            title={
+              isChase3d
+                ? 'Kuşbakışı (Kuzey Yukarı) Görünüme Geç'
+                : 'Aracı Arkadan Takip Et (Google Maps 3D Sürüş Görünümü)'
+            }
+            className={`px-2.5 h-10 rounded-xl border shadow-xl flex items-center justify-center gap-1.5 text-[10px] font-black transition ${
+              isChase3d
+                ? 'bg-sky-600 border-sky-400 text-white ring-2 ring-sky-400/50'
+                : 'bg-slate-900/95 border-slate-700 text-slate-100 hover:bg-slate-800'
+            }`}
+          >
+            {isChase3d ? (
+              <>
+                <Compass className="w-4 h-4 text-white" />
+                <span>3D Takip</span>
+              </>
+            ) : (
+              <>
+                <Navigation2 className="w-4 h-4 text-sky-400" />
+                <span>Takip</span>
+              </>
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onCycleMapStyle}
