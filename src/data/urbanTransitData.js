@@ -3,10 +3,14 @@
 // SEFER SIKLIKLARI & 2026 İNDİ-BİNDİ / AKTARMA TARİFELERİ VERİTABANI
 // ============================================================================
 
+export const TOP_5_CITIES = ['İstanbul', 'Ankara', 'İzmir', 'Bursa', 'Antalya'];
+
 export const URBAN_TRANSIT_DATABASE = {
   İstanbul: {
     cardName: 'İstanbulkart',
-    transferRule: '120 dk içinde 5 aktarmaya kadar indirimli',
+    agency: 'İETT / Metro İstanbul / Şehir Hatları',
+    updatedLabel: '26 Ara 2026',
+    transferRule: '120 dk içinde 5 aktarmaya kadar indirimli (1. aktarma 33,05 ₺)',
     fares: {
       metroFull: 46.2,
       metroStudent: 22.55,
@@ -16,13 +20,13 @@ export const URBAN_TRANSIT_DATABASE = {
       transfer2: 25.1,
       ferryFull: 51.5,
       ferryStudent: 25.0,
-      minibusShort: 32, // İndi-bindi (0-4 km)
-      minibusMid: 36,   // 4-8 km
-      minibusLong: 42,  // 8+ km
-      minibusStudent: 22,
-      taxiBase: 48,
-      taxiPerKm: 36,
-      taxiMinFare: 175, // İndi-bindi taban
+      minibusShort: 43, // İndi-bindi (0-4 km, Temmuz 2026)
+      minibusMid: 47,   // 4-8 km
+      minibusLong: 52,  // 8+ km
+      minibusStudent: 26,
+      taxiBase: 65.4,
+      taxiPerKm: 44,
+      taxiMinFare: 230, // Sarı taksi indi-bindi (2026)
       prParkingFee: 110,
       paidParkingHourly: 140
     },
@@ -51,146 +55,199 @@ export const URBAN_TRANSIT_DATABASE = {
       { code: 'ŞH-BA', name: 'Bostancı ↔ Kabataş / Adalar', freqMin: 30, hours: '07:15 – 22:00', fare: 62.0, lat: 40.9515, lng: 29.0942 }
     ],
     minibusLines: [
-      { code: 'MNB-1', name: 'Kadıköy – Bostancı – Pendik Minibüs Caddesi', freqMin: 3, hours: '05:30 – 00:30', shortFare: 32, longFare: 42 },
-      { code: 'MNB-2', name: 'Beşiktaş – Sarıyer / Levent Minibüs', freqMin: 4, hours: '06:00 – 00:00', shortFare: 32, longFare: 40 },
-      { code: 'DLM-1', name: 'Kadıköy – Taksim / Beşiktaş – Taksim Sarı Dolmuş', freqMin: 5, hours: '06:00 – 02:00', shortFare: 55, longFare: 62 },
-      { code: 'MNB-3', name: 'Bakırköy – Şirinevler – Yenibosna – Avcılar', freqMin: 4, hours: '05:45 – 00:00', shortFare: 32, longFare: 42 }
+      { code: 'MNB-1', name: 'Kadıköy – Bostancı – Pendik Minibüs Caddesi', freqMin: 3, hours: '05:30 – 00:30', shortFare: 43, longFare: 52 },
+      { code: 'MNB-2', name: 'Beşiktaş – Sarıyer / Levent Minibüs', freqMin: 4, hours: '06:00 – 00:00', shortFare: 43, longFare: 49 },
+      { code: 'DLM-1', name: 'Kadıköy – Taksim / Beşiktaş – Taksim Sarı Dolmuş', freqMin: 5, hours: '06:00 – 02:00', shortFare: 62, longFare: 70 },
+      { code: 'MNB-3', name: 'Bakırköy – Şirinevler – Yenibosna – Avcılar', freqMin: 4, hours: '05:45 – 00:00', shortFare: 43, longFare: 52 }
     ]
   },
 
   Bursa: {
     cardName: 'BursaKart (BURULAŞ)',
+    agency: 'BURULAŞ (BursaRay / Otobüs / BUDO)',
+    updatedLabel: '26 Ara 2026',
     transferRule: '75 dk içinde 1. aktarma indirimli (25 ₺)',
     fares: {
       metroFull: 50.0,
-      metroStudent: 18.0,
-      busFull: 48.0,
-      busStudent: 18.0,
+      metroStudent: 12.5,
+      busFull: 47.0,
+      busStudent: 12.5,
       transfer1: 25.0,
       transfer2: 20.0,
       ferryFull: 720.0,
       ferryStudent: 580.0,
-      minibusShort: 30, // İndi-bindi
-      minibusMid: 35,
-      minibusLong: 45,
-      minibusStudent: 20,
-      taxiBase: 40,
-      taxiPerKm: 34,
-      taxiMinFare: 150, // İndi-bindi taban
+      minibusShort: 35, // İndi-bindi
+      minibusMid: 40,
+      minibusLong: 48,
+      minibusStudent: 22,
+      taxiBase: 65, // 11 Ekim 2026 Bursa UKOME tarifesi
+      taxiPerKm: 55,
+      taxiMinFare: 190,
       prParkingFee: 55,
       paidParkingHourly: 65
     },
     metroLines: [
       { code: 'M2', name: 'BursaRay M2 (Üniversite – Ataevler – Heykel – Kestel)', freqMin: 6, hours: '06:00 – 00:15', fare: 50.0, lat: 40.2195, lng: 28.9665 },
       { code: 'M1', name: 'BursaRay M1 (Emek – Geçit – Acemler – Arabayatağı)', freqMin: 7, hours: '06:00 – 00:15', fare: 50.0, lat: 40.2112, lng: 29.0125 },
-      { code: 'T1', name: 'Heykel – Altıparmak – Kent Meydanı Ring Tramvay', freqMin: 8, hours: '07:00 – 23:00', fare: 32.0, lat: 40.1835, lng: 29.0645 },
-      { code: 'T2', name: 'Kent Meydanı – Terminal (İstanbul Yolu Tramvay)', freqMin: 10, hours: '06:30 – 23:30', fare: 32.0, lat: 40.2285, lng: 29.0612 }
+      { code: 'T1', name: 'Heykel – Altıparmak – Kent Meydanı Ring Tramvay', freqMin: 8, hours: '07:00 – 23:00', fare: 40.75, lat: 40.1835, lng: 29.0645 },
+      { code: 'T2', name: 'Kent Meydanı – Terminal (İstanbul Yolu Tramvay)', freqMin: 10, hours: '06:30 – 23:30', fare: 40.75, lat: 40.2285, lng: 29.0612 }
     ],
     busLines: [
-      { code: 'B/35', name: 'Ataevler – FSM – BursaRay Besleme (BURULAŞ)', freqMin: 10, hours: '06:15 – 23:30', fare: 38.0 },
-      { code: 'B/36', name: 'Özlüce – Yüzüncüyıl – BursaRay İstasyonu', freqMin: 12, hours: '06:15 – 23:30', fare: 38.0 },
-      { code: '38', name: 'Bursa Terminal – Kent Meydanı – Heykel', freqMin: 8, hours: '06:00 – 00:00', fare: 48.0 },
-      { code: '97/G', name: 'Görükle – Özlüce – Ataevler – Terminal', freqMin: 15, hours: '06:00 – 23:15', fare: 48.0 },
-      { code: '1/M', name: 'Mudanya – Güzelyalı – Emek BursaRay', freqMin: 15, hours: '06:15 – 23:30', fare: 56.0 },
-      { code: '43/H', name: 'Üniversite – Beşevler – Heykel', freqMin: 12, hours: '06:30 – 23:00', fare: 48.0 }
+      { code: 'B/35', name: 'Ataevler – FSM – BursaRay Besleme (BURULAŞ)', freqMin: 10, hours: '06:15 – 23:30', fare: 47.0 },
+      { code: 'B/36', name: 'Özlüce – Yüzüncüyıl – BursaRay İstasyonu', freqMin: 12, hours: '06:15 – 23:30', fare: 47.0 },
+      { code: '38', name: 'Bursa Terminal – Kent Meydanı – Heykel', freqMin: 8, hours: '06:00 – 00:00', fare: 47.0 },
+      { code: '97/G', name: 'Görükle – Özlüce – Ataevler – Terminal', freqMin: 15, hours: '06:00 – 23:15', fare: 47.0 },
+      { code: '1/M', name: 'Mudanya – Güzelyalı – Emek BursaRay', freqMin: 15, hours: '06:15 – 23:30', fare: 65.75 },
+      { code: '43/H', name: 'Üniversite – Beşevler – Heykel', freqMin: 12, hours: '06:30 – 23:00', fare: 47.0 }
     ],
     ferryLines: [
       { code: 'BUDO', name: 'Mudanya İskelesi ↔ İstanbul Eminönü/Sirkeci', freqMin: 90, hours: '07:00 – 21:00', fare: 720.0, lat: 40.3761, lng: 28.8828 },
       { code: 'İDO', name: 'Güzelyalı İskelesi ↔ Yenikapı / Kadıköy', freqMin: 120, hours: '07:30 – 20:30', fare: 750.0, lat: 40.3489, lng: 28.9214 }
     ],
     minibusLines: [
-      { code: 'DLM-N', name: 'Nilüfer (Beşevler / Ataevler) – Çekirge – Heykel', freqMin: 4, hours: '06:00 – 23:30', shortFare: 30, longFare: 35 },
-      { code: 'DLM-E', name: 'Emek – Hürriyet – Altıparmak – Heykel Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 30, longFare: 35 },
-      { code: 'MNB-M', name: 'Bursa – Bademli – Mudanya / Güzelyalı Minibüs', freqMin: 10, hours: '06:30 – 23:00', shortFare: 35, longFare: 45 },
-      { code: 'DLM-Y', name: 'Yıldırım – Erikli – Millet – Heykel Dolmuş', freqMin: 5, hours: '06:00 – 23:00', shortFare: 30, longFare: 35 }
+      { code: 'DLM-N', name: 'Nilüfer (Beşevler / Ataevler) – Çekirge – Heykel', freqMin: 4, hours: '06:00 – 23:30', shortFare: 35, longFare: 40 },
+      { code: 'DLM-E', name: 'Emek – Hürriyet – Altıparmak – Heykel Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 35, longFare: 40 },
+      { code: 'MNB-M', name: 'Bursa – Bademli – Mudanya / Güzelyalı Minibüs', freqMin: 10, hours: '06:30 – 23:00', shortFare: 40, longFare: 48 },
+      { code: 'DLM-Y', name: 'Yıldırım – Erikli – Millet – Heykel Dolmuş', freqMin: 5, hours: '06:00 – 23:00', shortFare: 35, longFare: 40 }
     ]
   },
 
   Ankara: {
     cardName: 'BaşkentKart (EGO)',
-    transferRule: '75 dk içinde aktarma %50 indirimli (16 ₺)',
+    agency: 'EGO Genel Müdürlüğü (Metro / Ankaray / Otobüs)',
+    updatedLabel: '26 Ara 2026',
+    transferRule: '75 dk içinde 2 aktarmaya kadar indirimli (20 ₺)',
     fares: {
-      metroFull: 32.0,
-      metroStudent: 16.0,
-      busFull: 32.0,
-      busStudent: 16.0,
-      transfer1: 16.0,
-      transfer2: 16.0,
+      metroFull: 40.0, // 23 Ağustos 2026 EGO tarifesi
+      metroStudent: 20.0,
+      busFull: 40.0,
+      busStudent: 20.0,
+      transfer1: 20.0,
+      transfer2: 20.0,
       ferryFull: 0,
       ferryStudent: 0,
-      minibusShort: 30,
-      minibusMid: 33,
-      minibusLong: 38,
-      minibusStudent: 20,
-      taxiBase: 38,
-      taxiPerKm: 32,
-      taxiMinFare: 140,
+      minibusShort: 35,
+      minibusMid: 38,
+      minibusLong: 42,
+      minibusStudent: 22,
+      taxiBase: 65, // 2026 Ankara taksi tarifesi
+      taxiPerKm: 40,
+      taxiMinFare: 200,
       prParkingFee: 60,
       paidParkingHourly: 85
     },
     metroLines: [
-      { code: 'M1-M2', name: 'Kızılay – Batıkent – Çayyolu – Koru Metro', freqMin: 5, hours: '06:00 – 00:00', fare: 32.0, lat: 39.9208, lng: 32.8541 },
-      { code: 'M3', name: 'Batıkent – Eryaman – OSB Törekent Metro', freqMin: 7, hours: '06:00 – 00:00', fare: 32.0, lat: 39.9685, lng: 32.7312 },
-      { code: 'M4', name: 'Kızılay – AKM – Etlik – Keçiören Metro', freqMin: 7, hours: '06:00 – 00:00', fare: 32.0, lat: 39.9765, lng: 32.8452 },
-      { code: 'A1', name: 'Ankaray (AŞTİ – Kızılay – Dikimevi)', freqMin: 5, hours: '06:00 – 00:00', fare: 32.0, lat: 39.9182, lng: 32.8128 },
-      { code: 'B1', name: 'Başkentray (Sincan – Ankara Gar – Kayaş)', freqMin: 15, hours: '06:00 – 23:15', fare: 32.0, lat: 39.9362, lng: 32.8448 }
+      { code: 'M1-M2', name: 'Kızılay – Batıkent – Çayyolu – Koru Metro', freqMin: 5, hours: '06:00 – 00:00', fare: 40.0, lat: 39.9208, lng: 32.8541 },
+      { code: 'M3', name: 'Batıkent – Eryaman – OSB Törekent Metro', freqMin: 7, hours: '06:00 – 00:00', fare: 40.0, lat: 39.9685, lng: 32.7312 },
+      { code: 'M4', name: 'Kızılay – AKM – Etlik – Keçiören Metro', freqMin: 7, hours: '06:00 – 00:00', fare: 40.0, lat: 39.9765, lng: 32.8452 },
+      { code: 'A1', name: 'Ankaray (AŞTİ – Kızılay – Dikimevi)', freqMin: 5, hours: '06:00 – 00:00', fare: 40.0, lat: 39.9182, lng: 32.8128 },
+      { code: 'B1', name: 'Başkentray (Sincan – Ankara Gar – Kayaş)', freqMin: 15, hours: '06:00 – 23:15', fare: 40.0, lat: 39.9362, lng: 32.8448 }
     ],
     busLines: [
-      { code: '442', name: 'AŞTİ – Kızılay – Esenboğa Havalimanı (EGO)', freqMin: 20, hours: '05:30 – 00:00', fare: 95.0 },
-      { code: '114', name: 'Kırkkonaklar – Kızılay – Ulus (EGO)', freqMin: 10, hours: '06:00 – 23:30', fare: 32.0 },
-      { code: '220', name: 'Batıkent – Yenimahalle – Kızılay', freqMin: 12, hours: '06:00 – 23:30', fare: 32.0 },
-      { code: '413', name: 'Altınpark – Çankaya – Atakule', freqMin: 10, hours: '06:00 – 23:45', fare: 32.0 }
+      { code: '442', name: 'AŞTİ – Kızılay – Esenboğa Havalimanı (EGO)', freqMin: 20, hours: '05:30 – 00:00', fare: 150.0 },
+      { code: '114', name: 'Kırkkonaklar – Kızılay – Ulus (EGO)', freqMin: 10, hours: '06:00 – 23:30', fare: 40.0 },
+      { code: '220', name: 'Batıkent – Yenimahalle – Kızılay', freqMin: 12, hours: '06:00 – 23:30', fare: 40.0 },
+      { code: '413', name: 'Altınpark – Çankaya – Atakule', freqMin: 10, hours: '06:00 – 23:45', fare: 40.0 }
     ],
     ferryLines: [],
     minibusLines: [
-      { code: 'DLM-K', name: 'Kızılay – Tunalı – Çankaya – Yıldız Dolmuş', freqMin: 3, hours: '06:00 – 00:00', shortFare: 30, longFare: 35 },
-      { code: 'DLM-B', name: 'Ulus – Demetevler – Batıkent – Ostim Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 30, longFare: 38 },
-      { code: 'DLM-E', name: 'Kızılay – Etlik – Keçiören Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 30, longFare: 35 }
+      { code: 'DLM-K', name: 'Kızılay – Tunalı – Çankaya – Yıldız Dolmuş', freqMin: 3, hours: '06:00 – 00:00', shortFare: 35, longFare: 40 },
+      { code: 'DLM-B', name: 'Ulus – Demetevler – Batıkent – Ostim Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 35, longFare: 42 },
+      { code: 'DLM-E', name: 'Kızılay – Etlik – Keçiören Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 35, longFare: 40 }
     ]
   },
 
   İzmir: {
     cardName: 'İzmirim Kart (ESHOT / İZDENİZ)',
+    agency: 'ESHOT / İzmir Metro / İZDENİZ / İZBAN',
+    updatedLabel: '26 Ara 2026',
     transferRule: '90 dakika içinde tüm aktarmalar ÜCRETSİZ (0 ₺)!',
     fares: {
-      metroFull: 30.0,
-      metroStudent: 14.0,
-      busFull: 30.0,
-      busStudent: 14.0,
+      metroFull: 40.0, // 1 Nisan 2026 İzmir Büyükşehir tarifesi
+      metroStudent: 17.5,
+      busFull: 40.0,
+      busStudent: 17.5,
       transfer1: 0.0, // İzmir 90 dakika ücretsiz aktarma!
       transfer2: 0.0,
-      ferryFull: 30.0,
-      ferryStudent: 14.0,
-      minibusShort: 28,
-      minibusMid: 32,
-      minibusLong: 36,
-      minibusStudent: 20,
-      taxiBase: 38,
-      taxiPerKm: 33,
-      taxiMinFare: 140,
+      ferryFull: 40.0,
+      ferryStudent: 17.5,
+      minibusShort: 35,
+      minibusMid: 38,
+      minibusLong: 42,
+      minibusStudent: 22,
+      taxiBase: 55, // 2026 İzmir taksi tarifesi
+      taxiPerKm: 45,
+      taxiMinFare: 180,
       prParkingFee: 70,
       paidParkingHourly: 85
     },
     metroLines: [
-      { code: 'M1', name: 'İzmir Metro (Narlıdere – Fahrettin Altay – Konak – Evka 3)', freqMin: 4, hours: '06:00 – 00:20', fare: 30.0, lat: 38.4192, lng: 27.1287 },
-      { code: 'İZBAN', name: 'Aliağa – Karşıyaka – Alsancak – Havalimanı – Cumaovası', freqMin: 12, hours: '05:30 – 00:00', fare: 38.0, lat: 38.4392, lng: 27.1475 },
-      { code: 'T1', name: 'Karşıyaka Tramvayı (Alaybey – Bostanlı – Ataşehir)', freqMin: 7, hours: '06:00 – 00:20', fare: 30.0, lat: 38.4565, lng: 27.0985 },
-      { code: 'T2', name: 'Konak Tramvayı (Fahrettin Altay – Alsancak – Halkapınar)', freqMin: 6, hours: '06:00 – 00:20', fare: 30.0, lat: 38.4352, lng: 27.1425 }
+      { code: 'M1', name: 'İzmir Metro (Narlıdere – Fahrettin Altay – Konak – Evka 3)', freqMin: 4, hours: '06:00 – 00:20', fare: 40.0, lat: 38.4192, lng: 27.1287 },
+      { code: 'İZBAN', name: 'Aliağa – Karşıyaka – Alsancak – Havalimanı – Cumaovası', freqMin: 12, hours: '05:30 – 00:00', fare: 48.0, lat: 38.4392, lng: 27.1475 },
+      { code: 'T1', name: 'Karşıyaka Tramvayı (Alaybey – Bostanlı – Ataşehir)', freqMin: 7, hours: '06:00 – 00:20', fare: 40.0, lat: 38.4565, lng: 27.0985 },
+      { code: 'T2', name: 'Konak Tramvayı (Fahrettin Altay – Alsancak – Halkapınar)', freqMin: 6, hours: '06:00 – 00:20', fare: 40.0, lat: 38.4352, lng: 27.1425 }
     ],
     busLines: [
-      { code: '121', name: 'Mavişehir – Bostanlı – Konak (ESHOT)', freqMin: 10, hours: '06:00 – 00:00', fare: 30.0 },
-      { code: '202', name: 'Cumhuriyet Meydanı – Adnan Menderes Havalimanı', freqMin: 20, hours: '7/24', fare: 60.0 },
-      { code: '253', name: 'Halkapınar Metro – Konak – Üçkuyular', freqMin: 8, hours: '06:00 – 00:00', fare: 30.0 },
-      { code: '554', name: 'Narlıdere – Konak (ESHOT)', freqMin: 12, hours: '06:00 – 23:30', fare: 30.0 }
+      { code: '121', name: 'Mavişehir – Bostanlı – Konak (ESHOT)', freqMin: 10, hours: '06:00 – 00:00', fare: 40.0 },
+      { code: '202', name: 'Cumhuriyet Meydanı – Adnan Menderes Havalimanı', freqMin: 20, hours: '7/24', fare: 80.0 },
+      { code: '253', name: 'Halkapınar Metro – Konak – Üçkuyular', freqMin: 8, hours: '06:00 – 00:00', fare: 40.0 },
+      { code: '554', name: 'Narlıdere – Konak (ESHOT)', freqMin: 12, hours: '06:00 – 23:30', fare: 40.0 }
     ],
     ferryLines: [
-      { code: 'İZ-KK', name: 'Konak ↔ Karşıyaka Vapur (İZDENİZ)', freqMin: 15, hours: '06:45 – 23:30', fare: 30.0, lat: 38.4525, lng: 27.1195 },
-      { code: 'İZ-BK', name: 'Bostanlı ↔ Konak Vapur (İZDENİZ)', freqMin: 15, hours: '07:00 – 23:30', fare: 30.0, lat: 38.4542, lng: 27.0955 },
-      { code: 'İZ-AK', name: 'Alsancak ↔ Karşıyaka / Pasaport Vapur', freqMin: 20, hours: '07:15 – 22:30', fare: 30.0, lat: 38.4385, lng: 27.1412 }
+      { code: 'İZ-KK', name: 'Konak ↔ Karşıyaka Vapur (İZDENİZ)', freqMin: 15, hours: '06:45 – 23:30', fare: 40.0, lat: 38.4525, lng: 27.1195 },
+      { code: 'İZ-BK', name: 'Bostanlı ↔ Konak Vapur (İZDENİZ)', freqMin: 15, hours: '07:00 – 23:30', fare: 40.0, lat: 38.4542, lng: 27.0955 },
+      { code: 'İZ-AK', name: 'Alsancak ↔ Karşıyaka / Pasaport Vapur', freqMin: 20, hours: '07:15 – 22:30', fare: 40.0, lat: 38.4385, lng: 27.1412 }
     ],
     minibusLines: [
-      { code: 'DLM-K', name: 'Konak – Hatay – Üçkuyular Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 28, longFare: 34 },
-      { code: 'DLM-B', name: 'Bornova – Bayraklı – Karşıyaka Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 28, longFare: 36 }
+      { code: 'DLM-K', name: 'Konak – Hatay – Üçkuyular Dolmuş', freqMin: 4, hours: '06:00 – 23:30', shortFare: 35, longFare: 40 },
+      { code: 'DLM-B', name: 'Bornova – Bayraklı – Karşıyaka Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 35, longFare: 42 }
+    ]
+  },
+
+  Antalya: {
+    cardName: 'AntalyaKart (AntRay / ABB)',
+    agency: 'Antalya Büyükşehir Belediyesi (AntRay / Otobüs)',
+    updatedLabel: '26 Ara 2026',
+    transferRule: '60 dk içinde 1. aktarma indirimli (21 ₺) · Temassız kredi kartı 54 ₺',
+    fares: {
+      metroFull: 42.0, // Mayıs/Ekim 2026 AntalyaKart güncel tarifesi
+      metroStudent: 20.0,
+      busFull: 42.0,
+      busStudent: 20.0,
+      transfer1: 21.0,
+      transfer2: 21.0,
+      ferryFull: 170.0, // Antalya Kaleiçi – Kemer Deniz Otobüsü
+      ferryStudent: 120.0,
+      minibusShort: 42,
+      minibusMid: 50,
+      minibusLong: 170, // Kemer ilçe hattı
+      minibusStudent: 20,
+      taxiBase: 50, // Mayıs 2026 Antalya UKOME taksi tarifesi
+      taxiPerKm: 50,
+      taxiMinFare: 200,
+      prParkingFee: 60,
+      paidParkingHourly: 80
+    },
+    metroLines: [
+      { code: 'T1A', name: 'AntRay T1A (Fatih – Otogar – Meydan – Havalimanı)', freqMin: 8, hours: '06:00 – 00:00', fare: 42.0, lat: 36.8969, lng: 30.7133 },
+      { code: 'T1B', name: 'AntRay T1B (Fatih – Meydan – Aksu – Expo)', freqMin: 12, hours: '06:15 – 23:45', fare: 42.0, lat: 36.8925, lng: 30.7355 },
+      { code: 'T2', name: 'Nostalji Tramvayı (Müze – Kaleiçi – Işıklar – Zerdalilik)', freqMin: 20, hours: '07:00 – 22:00', fare: 42.0, lat: 36.8841, lng: 30.7056 },
+      { code: 'T3', name: 'AntRay T3 (Varsak – Otogar – Akdeniz Üni – Müze)', freqMin: 10, hours: '06:00 – 23:45', fare: 42.0, lat: 36.9152, lng: 30.6884 }
+    ],
+    busLines: [
+      { code: '600', name: 'Otogar – Akdeniz Üni – Meydan – Antalya Havalimanı (AYT)', freqMin: 20, hours: '7/24 Kesintisiz', fare: 84.0 },
+      { code: '800', name: 'Sarısu – Konyaaltı – Lara – Antalya Havalimanı (AYT)', freqMin: 30, hours: '06:15 – 23:45', fare: 84.0 },
+      { code: 'KL08', name: 'Sarısu – Konyaaltı – MarkAntalya – Lara (Ana Hat)', freqMin: 8, hours: '06:00 – 00:00', fare: 42.0 },
+      { code: 'KC06', name: 'Sarısu – Akdeniz Üni – Işıklar – Lara', freqMin: 10, hours: '06:00 – 23:45', fare: 42.0 },
+      { code: 'UC11', name: 'Üçkapılar – Şehir Hastanesi – Kepez', freqMin: 12, hours: '06:15 – 23:30', fare: 42.0 }
+    ],
+    ferryLines: [
+      { code: 'ANT-KMR', name: 'Antalya Kaleiçi Yat Limanı ↔ Kemer Deniz Otobüsü', freqMin: 120, hours: '09:00 – 19:00 (Sezon)', fare: 170.0, lat: 36.8842, lng: 30.7019 }
+    ],
+    minibusLines: [
+      { code: 'DLM-LR', name: 'Merkez – Işıklar – Lara – Kundu Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 42, longFare: 50 },
+      { code: 'DLM-KN', name: 'Konyaaltı – Liman – Sarısu Dolmuş', freqMin: 5, hours: '06:00 – 23:30', shortFare: 42, longFare: 48 },
+      { code: 'MNB-KM', name: 'Antalya Otogar – Kemer / Alanya İlçe Minibüsü', freqMin: 15, hours: '06:00 – 23:00', shortFare: 170, longFare: 410 }
     ]
   }
 };

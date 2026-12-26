@@ -136,6 +136,11 @@ export const DEFAULT_PARKING_ZONES = [
     rates: [85, 120, 165, 215, 280]
   },
   {
+    id: 'antalya_local',
+    name: 'Antalya ANTPARK / Muratpaşa & Konyaaltı Otopark',
+    rates: [80, 110, 150, 200, 260]
+  },
+  {
     id: 'free_park',
     name: 'Ücretsiz Sokak / Misafir Otoparkı (0 ₺)',
     rates: [0, 0, 0, 0, 0]
@@ -146,8 +151,22 @@ export const DEFAULT_CITY_TRANSIT = {
   'İstanbul': {
     agency: 'İETT / Metro İstanbul (İstanbulkart)',
     singleTicket: 46.2,
-    discountedTicket: 22.5,
+    discountedTicket: 22.55,
     sourceUrl: 'https://metroflow.ist/istanbulkart/',
+    live: false
+  },
+  'Ankara': {
+    agency: 'EGO Genel Müdürlüğü (BaşkentKart)',
+    singleTicket: 40.0,
+    discountedTicket: 20.0,
+    sourceUrl: 'https://www.ego.gov.tr/sayfa/2098/tasima-ucretleri',
+    live: false
+  },
+  'İzmir': {
+    agency: 'ESHOT / İzmir Metro (İzmirim Kart)',
+    singleTicket: 40.0,
+    discountedTicket: 17.5,
+    sourceUrl: 'https://www.izmirimkart.com.tr/tarife-ve-ucretlendirme',
     live: false
   },
   'Bursa': {
@@ -160,18 +179,11 @@ export const DEFAULT_CITY_TRANSIT = {
     sourceUrl: 'https://www.burulas.com.tr/bilgi-merkezi/fiyat-tarifeleri',
     live: false
   },
-  'Ankara': {
-    agency: 'EGO Genel Müdürlüğü (BaşkentKart)',
-    singleTicket: 40.0,
+  'Antalya': {
+    agency: 'Antalya Büyükşehir (AntalyaKart / AntRay)',
+    singleTicket: 42.0,
     discountedTicket: 20.0,
-    sourceUrl: 'https://www.ego.gov.tr/sayfa/2098/tasima-ucretleri',
-    live: false
-  },
-  'İzmir': {
-    agency: 'ESHOT / İzmir Metro (İzmirim Kart)',
-    singleTicket: 35.0,
-    discountedTicket: 17.5,
-    sourceUrl: 'https://www.izmirimkart.com.tr/tarife-ve-ucretlendirme',
+    sourceUrl: 'https://www.antalyakart.com.tr/',
     live: false
   }
 };

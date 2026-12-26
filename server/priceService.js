@@ -252,6 +252,11 @@ export const FALLBACK_PARKING_ZONES = [
     rates: [85, 120, 165, 215, 280]
   },
   {
+    id: 'antalya_local',
+    name: 'Antalya ANTPARK / Muratpaşa & Konyaaltı Otopark',
+    rates: [80, 110, 150, 200, 260]
+  },
+  {
     id: 'free_park',
     name: 'Ücretsiz Sokak / Misafir Otoparkı (0 ₺)',
     rates: [0, 0, 0, 0, 0]
@@ -262,8 +267,22 @@ export const FALLBACK_CITY_TRANSIT = {
   İstanbul: {
     agency: 'İETT / Metro İstanbul (İstanbulkart)',
     singleTicket: 46.2,
-    discountedTicket: 22.5,
+    discountedTicket: 22.55,
     sourceUrl: 'https://metroflow.ist/istanbulkart/',
+    live: false
+  },
+  Ankara: {
+    agency: 'EGO Genel Müdürlüğü (BaşkentKart)',
+    singleTicket: 40.0,
+    discountedTicket: 20.0,
+    sourceUrl: 'https://www.ego.gov.tr/sayfa/2098/tasima-ucretleri',
+    live: false
+  },
+  İzmir: {
+    agency: 'ESHOT / İzmir Metro (İzmirim Kart)',
+    singleTicket: 40.0,
+    discountedTicket: 17.5,
+    sourceUrl: 'https://www.izmirimkart.com.tr/tarife-ve-ucretlendirme',
     live: false
   },
   Bursa: {
@@ -276,18 +295,11 @@ export const FALLBACK_CITY_TRANSIT = {
     sourceUrl: 'https://www.burulas.com.tr/bilgi-merkezi/fiyat-tarifeleri',
     live: false
   },
-  Ankara: {
-    agency: 'EGO Genel Müdürlüğü (BaşkentKart)',
-    singleTicket: 40.0,
+  Antalya: {
+    agency: 'Antalya Büyükşehir (AntalyaKart / AntRay)',
+    singleTicket: 42.0,
     discountedTicket: 20.0,
-    sourceUrl: 'https://www.ego.gov.tr/sayfa/2098/tasima-ucretleri',
-    live: false
-  },
-  İzmir: {
-    agency: 'ESHOT / İzmir Metro (İzmirim Kart)',
-    singleTicket: 35.0,
-    discountedTicket: 17.5,
-    sourceUrl: 'https://www.izmirimkart.com.tr/tarife-ve-ucretlendirme',
+    sourceUrl: 'https://www.antalyakart.com.tr/',
     live: false
   }
 };
@@ -800,42 +812,69 @@ async function fetchIstanbulTransit() {
   }
 }
 
+async function fetchAntalyaTransit() {
+  const url = 'https://www.antalyakart.com.tr/';
+  try {
+    const html = await fetchHtml(url, 8000);
+    const plain = stripTags(html);
+    const m =
+      plain.match(/Tam\s*(?:Biniş|Bilet)?\s*[:\-]?\s*([\d.,]+)\s*(?:TL|₺)/i) ||
+      plain.match(/([\d.,]+)\s*(?:TL|₺)\s*Tam/i);
+    const singleTicket = m ? parseTrNumber(m[1]) : null;
+    if (!singleTicket || singleTicket < 15 || singleTicket > 200) {
+      throw new Error('AntalyaKart tam biniş bulunamadı');
+    }
+    return {
+      agency: 'Antalya Büyükşehir (AntalyaKart / AntRay)',
+      singleTicket,
+      discountedTicket: Number((singleTicket * 0.476).toFixed(2)),
+      sourceUrl: url,
+      live: true
+    };
+  } catch (err) {
+    return { ...FALLBACK_CITY_TRANSIT.Antalya, error: err.message };
+  }
+}
+
 export async function fetchLiveTransit(force = false) {
-  const cacheKey = 'transit:cities';
+  const cacheKey = 'transit:cities5';
   const cached = getCached(cacheKey, force);
   if (cached) return { ...cached, fromCache: true };
 
   const fetchedAt = new Date().toISOString();
-  const [istanbul, bursa, ankara, izmir] = await Promise.all([
+  const [istanbul, ankara, izmir, bursa, antalya] = await Promise.all([
     fetchIstanbulTransit(),
-    fetchBursaTransit(),
     fetchAnkaraTransit(),
-    fetchIzmirTransit()
+    fetchIzmirTransit(),
+    fetchBursaTransit(),
+    fetchAntalyaTransit()
   ]);
 
   const cities = {
     İstanbul: istanbul,
-    Bursa: bursa,
     Ankara: ankara,
-    İzmir: izmir
+    İzmir: izmir,
+    Bursa: bursa,
+    Antalya: antalya
   };
 
   const liveCount = Object.values(cities).filter((c) => c.live).length;
 
   return setCached(cacheKey, {
     cities,
-    defaultCityTicket: 35.0,
+    defaultCityTicket: 40.0,
     intercityReference: {
       'Bursa-İstanbul': { bus: 550, train: 690, seabus: 720, flight: 0 },
       'Ankara-İstanbul': { bus: 890, train: 990, seabus: 0, flight: 2450 },
       'Ankara-Eskişehir': { bus: 420, train: 480, seabus: 0, flight: 0 },
-      'İstanbul-İzmir': { bus: 980, train: 0, seabus: 0, flight: 2390 }
+      'İstanbul-İzmir': { bus: 980, train: 0, seabus: 0, flight: 2390 },
+      'İstanbul-Antalya': { bus: 1250, train: 0, seabus: 0, flight: 2650 }
     },
     liveCount,
     live: liveCount > 0,
     fromCache: false,
     fetchedAt,
-    sourceName: `Resmi Belediye Tarifeleri (${liveCount}/4 canlı: İETT, BURULAŞ, EGO, ESHOT)`
+    sourceName: `5 Büyük İl Resmi Tarifeleri (${liveCount}/5 canlı: İETT, EGO, ESHOT, BURULAŞ, AntalyaKart)`
   });
 }
 
@@ -886,7 +925,7 @@ export async function fetchAllLivePrices({ fromCity = 'Bursa', toCity = 'İstanb
         ev.live ? 'EV Şarj' : null,
         tolls.live ? 'Köprü/Otoyol' : null,
         parking.live ? 'Otopark' : null,
-        transit.live ? 'Otobüs/Metro' : null
+        transit.live ? '5 Büyük İl Ulaşım' : null
       ].filter(Boolean)
     }
   };
