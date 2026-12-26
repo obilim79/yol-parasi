@@ -307,7 +307,7 @@ export default function LiveNavigationHud({
 
   return (
     <>
-      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA + YAKLAŞINCA AÇILAN YÖN TABELASI | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ */}
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA TAM GENİŞLİKLİ ORTALI TABELA */}
       <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
         <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* SOL BLOK: Geniş esnek alan (Hız 100+ olsa bile ASLA daralmaz!) */}
@@ -367,77 +367,6 @@ export default function LiveNavigationHud({
                 </span>
               </div>
             </div>
-
-            {/* 1B. Yaklaştıkça Açılan, Geçince Kapanan Dinamik Türkiye Üst Yön & Şerit Tabelası
-                (Otoyol: YEŞİL · Devlet Yolu/Bulvar: MAVİ · Şehir İçi Cadde/Sokak: BEYAZ) */}
-            {gantry && (
-              <div
-                data-testid="live-gantry-sign"
-                data-theme={gantry.theme}
-                className="rounded-xl bg-[#0b1629]/90 border border-white/15 p-1.5 shadow-xl backdrop-blur-lg"
-              >
-                <div
-                  className={`rounded-lg border px-2.5 py-1.5 flex flex-col gap-1 ${gantryPlateClass}`}
-                >
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {gantry.roadRef && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[9px] font-black leading-none shrink-0 ${gantryRefClass}`}
-                        >
-                          {gantry.roadRef}
-                        </span>
-                      )}
-                      <span className="text-[11px] font-black uppercase tracking-wide truncate leading-tight">
-                        {gantry.primaryTitle}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
-                        gantryIsUrban
-                          ? 'bg-slate-200 text-slate-700'
-                          : 'bg-black/25 text-white/90'
-                      }`}
-                    >
-                      {gantry.badgeLabel}
-                    </span>
-                  </div>
-
-                  {gantry.secondaryLabel && (
-                    <div
-                      className={`text-[9px] font-bold truncate leading-tight ${
-                        gantryIsUrban ? 'text-slate-600' : 'text-white/80'
-                      }`}
-                    >
-                      {gantry.secondaryLabel}
-                    </div>
-                  )}
-
-                  <div
-                    className={`flex items-center justify-around pt-1 mt-0.5 border-t divide-x ${
-                      gantryIsUrban
-                        ? 'border-slate-300 divide-slate-300'
-                        : 'border-white/25 divide-white/30'
-                    }`}
-                  >
-                    {(gantry.lanes || []).map((lane) => (
-                      <div key={lane.id} className="flex-1 flex justify-center">
-                        <LaneArrowSvg dir={lane.dir} active={lane.active} dark={gantryIsUrban} />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 1C. Yalnızca Doğrulanmış Gerçek Trafik Levhaları (OSM EDS/DUR/Işık/Kasis veya HGS Gişesi) */}
-            {signs.length > 0 && (
-              <div data-testid="live-real-signs" className="flex items-center gap-1.5 pl-0.5">
-                {signs.map((sign) => (
-                  <TurkishTrafficSign key={sign.kind} sign={sign} />
-                ))}
-              </div>
-            )}
           </div>
 
           {/* SAĞ BLOK: Kompakt & Sabit Genişlikli Hız Göstergesi + Hız Sınırı (100+ hızda sol bandı DARALTMAZ!) */}
@@ -493,12 +422,88 @@ export default function LiveNavigationHud({
           </div>
         </div>
 
-        {/* Gişe / Köprü / Aktarma Geçiş Bildirimi */}
+        {/* 1B. TAM GENİŞLİKLİ ORTALI TÜRKİYE ÜST YÖN & ŞERİT TABELASI (Yaklaşınca açılır, geçince kapanır!)
+            (Otoyol: YEŞİL · Devlet Yolu/Bulvar: MAVİ · Şehir İçi Cadde/Sokak: BEYAZ tek şerit dönüş!) */}
+        {gantry && (
+          <div
+            data-testid="live-gantry-sign"
+            data-theme={gantry.theme}
+            className="pointer-events-auto w-full mt-1.5 rounded-xl bg-[#0b1629]/90 border border-white/15 p-1.5 shadow-xl backdrop-blur-lg"
+          >
+            <div
+              className={`rounded-lg border px-3 py-1.5 flex flex-col items-center text-center gap-1 ${gantryPlateClass}`}
+            >
+              <div className="flex items-center justify-center flex-wrap gap-1.5 min-w-0 w-full">
+                {gantry.roadRef && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-black leading-none shrink-0 ${gantryRefClass}`}
+                  >
+                    {gantry.roadRef}
+                  </span>
+                )}
+                <span className="text-xs font-black uppercase tracking-wide truncate max-w-[75%] leading-tight">
+                  {gantry.primaryTitle}
+                </span>
+                <span
+                  className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                    gantryIsUrban
+                      ? 'bg-slate-200 text-slate-700'
+                      : 'bg-black/25 text-white/90'
+                  }`}
+                >
+                  {gantry.badgeLabel}
+                </span>
+              </div>
+
+              {gantry.secondaryLabel && (
+                <div
+                  className={`text-[10px] font-bold truncate max-w-full leading-tight ${
+                    gantryIsUrban ? 'text-slate-600' : 'text-white/85'
+                  }`}
+                >
+                  {gantry.secondaryLabel}
+                </div>
+              )}
+
+              <div
+                className={`w-full flex items-center justify-center pt-1 mt-0.5 border-t ${
+                  (gantry.lanes || []).length > 1
+                    ? gantryIsUrban
+                      ? 'border-slate-300 divide-x divide-slate-300'
+                      : 'border-white/25 divide-x divide-white/30'
+                    : gantryIsUrban
+                    ? 'border-slate-300'
+                    : 'border-white/25'
+                }`}
+              >
+                {(gantry.lanes || []).map((lane) => (
+                  <div key={lane.id} className="flex-1 flex justify-center">
+                    <LaneArrowSvg dir={lane.dir} active={lane.active} dark={gantryIsUrban} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 1C. Yalnızca Doğrulanmış Gerçek Trafik Levhaları (OSM EDS/DUR/Işık/Kasis veya HGS Gişesi) */}
+        {signs.length > 0 && (
+          <div data-testid="live-real-signs" className="pointer-events-auto mt-1.5 flex items-center justify-center gap-1.5">
+            {signs.map((sign) => (
+              <TurkishTrafficSign key={sign.kind} sign={sign} />
+            ))}
+          </div>
+        )}
+
+        {/* Gişe / Köprü / Aktarma Geçiş Bildirimi (3.2 sn sonra kesin kapanır!) */}
         {checkpointToast && (
-          <div className="pointer-events-auto mt-2 mx-auto w-fit px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-xl flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4" />
+          <div
+            data-testid="live-checkpoint-toast"
+            className="pointer-events-auto mt-2 mx-auto w-fit px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-xl flex items-center gap-2"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>{checkpointToast.title}</span>
-            <span>+{(Number(checkpointToast.amount) || 0).toLocaleString('tr-TR')} ₺</span>
+            <span className="shrink-0">+{(Number(checkpointToast.amount) || 0).toLocaleString('tr-TR')} ₺</span>
           </div>
         )}
       </div>

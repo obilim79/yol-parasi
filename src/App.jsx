@@ -1034,24 +1034,45 @@ export default function App() {
     toPoint.lng
   ]);
 
-  // Gişe / Feribot / Aktarma geçildiğinde anlık bildirim
+  // Gişe / Feribot / Aktarma geçildiğinde anlık bildirim (ref tabanlı zamanlayıcı: sonraki tick'lerde iptal olmaz, 3.2 sn sonra KESİN kapanır!)
+  const checkpointTimerRef = useRef(null);
+  const triggerCheckpointBanner = useCallback((title, amount) => {
+    if (checkpointTimerRef.current) {
+      clearTimeout(checkpointTimerRef.current);
+      checkpointTimerRef.current = null;
+    }
+    setCheckpointToast({ title, amount });
+    checkpointTimerRef.current = setTimeout(() => {
+      setCheckpointToast(null);
+      checkpointTimerRef.current = null;
+    }, 3200);
+  }, []);
+
   useEffect(() => {
-    if (!isNavigating) return;
+    if (!isNavigating) {
+      if (checkpointTimerRef.current) {
+        clearTimeout(checkpointTimerRef.current);
+        checkpointTimerRef.current = null;
+      }
+      setCheckpointToast(null);
+      return;
+    }
     const count = telemetry.crossedCheckpoints.length;
     if (count > prevCrossedRef.current) {
       const latest = telemetry.crossedCheckpoints[count - 1];
-      setCheckpointToast({
-        title: latest.title,
-        amount: latest.checkpointCost
-      });
       prevCrossedRef.current = count;
-      const t = setTimeout(() => setCheckpointToast(null), 3500);
-      return () => clearTimeout(t);
-    }
-    if (count < prevCrossedRef.current) {
+      triggerCheckpointBanner(latest.title, latest.checkpointCost);
+    } else if (count < prevCrossedRef.current) {
       prevCrossedRef.current = count;
     }
-  }, [telemetry.crossedCheckpoints, isNavigating]);
+  }, [telemetry.crossedCheckpoints, isNavigating, triggerCheckpointBanner]);
+
+  useEffect(
+    () => () => {
+      if (checkpointTimerRef.current) clearTimeout(checkpointTimerRef.current);
+    },
+    []
+  );
 
   // Türkçe Sesli Yol Tarifi
   useEffect(() => {
@@ -1244,8 +1265,7 @@ export default function App() {
             if (tollPrice > 0) {
               gpsCrossedTollIdsRef.current.add(gate.id);
               setGpsAccruedTollCost((prev) => Number((prev + tollPrice).toFixed(2)));
-              setCheckpointToast({ title: `${gate.name} Gişesi`, amount: tollPrice });
-              setTimeout(() => setCheckpointToast(null), 3500);
+              triggerCheckpointBanner(`${gate.name} Gişesi`, tollPrice);
             }
           }
         }

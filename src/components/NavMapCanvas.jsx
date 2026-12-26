@@ -53,6 +53,7 @@ export default function NavMapCanvas({
   onLocateUser
 }) {
   const containerRef = useRef(null);
+  const mapRotateWrapperRef = useRef(null);
   const mapRef = useRef(null);
   const baseLayerGroupRef = useRef(null);
   const altLayerRef = useRef(null);
@@ -62,8 +63,44 @@ export default function NavMapCanvas({
   const prevNavigatingRef = useRef(false);
   const smoothHeadingRef = useRef(0);
 
+  // Kalıcı canlı harita katmanları (her karede DOM yıkıp yeniden oluşturmaz — sıfır titreme!)
+  const gpsCircleRef = useRef(null);
+  const gpsDotRef = useRef(null);
+  const remGlowRef = useRef(null);
+  const remCaseRef = useRef(null);
+  const remCoreRef = useRef(null);
+  const passedLineRef = useRef(null);
+  const vehicleMarkerRef = useRef(null);
+
+  // 60fps pürüzsüz kayış (hem 1 Hz gerçek GPS hem yüksek hız simülasyon için!)
+  const glideRef = useRef({
+    active: false,
+    fromLat: 0,
+    fromLng: 0,
+    fromHeading: 0,
+    curLat: 0,
+    curLng: 0,
+    curHeading: 0,
+    toLat: 0,
+    toLng: 0,
+    toHeading: 0,
+    startMs: 0,
+    durationMs: 140,
+    lastTargetMs: 0
+  });
+  const rafIdRef = useRef(null);
+
   const [cameraMode, setCameraMode] = useState('north2d'); // 'north2d' | 'chase3d'
   const [smoothHeadingDeg, setSmoothHeadingDeg] = useState(0);
+
+  const isNavigatingRef = useRef(isNavigating);
+  isNavigatingRef.current = isNavigating;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const autoFollowRef = useRef(autoFollow);
+  autoFollowRef.current = autoFollow;
+  const isRealGpsRef = useRef(isRealGpsTracking);
+  isRealGpsRef.current = isRealGpsTracking;
 
   const pickModeRef = useRef(pickMode);
   pickModeRef.current = pickMode;
@@ -389,102 +426,205 @@ export default function NavMapCanvas({
     prevNavigatingRef.current = isNavigating;
   }, [leafletReady, isNavigating, fromPoint.lat, fromPoint.lng]);
 
-  // Canlı Navigasyon Katmanı (Geçilen Turuncu İz + Kalan Mavi Rota + Dönen Yön Oku + Canlı Maliyet Balonu)
+  // 60FPS PÜRÜZSÜZ ARAÇ KAYIŞ & TİTREŞİMSİZ KAMERA DÖNGÜSÜ (Hem 1 Hz gerçek GPS hem yüksek hız simülasyon için!)
+  useEffect(() => {
+    if (!leafletReady || !isNavigating || !mapRef.current) {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      glideRef.current.active = false;
+      if (mapRotateWrapperRef.current) {
+        mapRotateWrapperRef.current.style.transform = '';
+      }
+      return;
+    }
+
+    const stepFrame = (now) => {
+      const g = glideRef.current;
+      const map = mapRef.current;
+      const marker = vehicleMarkerRef.current;
+
+      if (g.active && map && marker) {
+        const dur = g.durationMs > 0 ? g.durationMs : 1;
+        const rawT = g.durationMs <= 0 ? 1 : (now - g.startMs) / dur;
+        const t = Math.min(1, Math.max(0, rawT));
+
+        const lat = g.fromLat + (g.toLat - g.fromLat) * t;
+        const lng = g.fromLng + (g.toLng - g.fromLng) * t;
+        const deltaH = ((g.toHeading - g.fromHeading + 540) % 360) - 180;
+        const heading = (g.fromHeading + deltaH * Math.min(1, t * 1.15) + 360) % 360;
+
+        g.curLat = lat;
+        g.curLng = lng;
+        g.curHeading = heading;
+        smoothHeadingRef.current = heading;
+
+        // 1. Kalıcı işaretçiyi DOM yıkmadan 60fps kaydır!
+        marker.setLatLng([lat, lng]);
+
+        const isChase3dNow = isNavigatingRef.current && cameraModeRef.current === 'chase3d';
+        const el = marker.getElement();
+        if (el) {
+          const shell = el.querySelector('.yp-vehicle-shell');
+          const arrowWrap = el.querySelector('.yp-arrow-rotator');
+          if (shell) {
+            shell.style.transform = isChase3dNow
+              ? `translate(-50%,-62%) rotate(${heading.toFixed(1)}deg)`
+              : 'translate(-50%,-68%)';
+          }
+          if (arrowWrap) {
+            arrowWrap.style.transform = isChase3dNow
+              ? 'rotate(0deg)'
+              : `rotate(${heading.toFixed(1)}deg)`;
+          }
+        }
+
+        // 2. Titremesiz 60fps kamera takibi (animate: false -> çakışan panTo sarsıntısı SIFIR!)
+        if (isChase3dNow) {
+          if (mapRotateWrapperRef.current) {
+            mapRotateWrapperRef.current.style.transform = `rotate(${(-heading).toFixed(2)}deg) scale(1.42)`;
+          }
+          const ahead = offsetCoordAhead(lat, lng, heading, 170);
+          const targetZoom = Math.max(15, map.getZoom());
+          map.setView(ahead, targetZoom, { animate: false });
+        } else {
+          if (mapRotateWrapperRef.current && mapRotateWrapperRef.current.style.transform) {
+            mapRotateWrapperRef.current.style.transform = '';
+          }
+          if (autoFollowRef.current) {
+            map.setView([lat, lng], map.getZoom(), { animate: false });
+          }
+        }
+      }
+
+      rafIdRef.current = requestAnimationFrame(stepFrame);
+    };
+
+    rafIdRef.current = requestAnimationFrame(stepFrame);
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [leafletReady, isNavigating]);
+
+  // Canlı Navigasyon Katmanı (Kalıcı Polylines + Kalıcı Araç İmleci -> 60fps Glide Hedefi Besler!)
   useEffect(() => {
     if (!leafletReady || !mapRef.current || !liveLayerRef.current || !window.L) return;
     const L = window.L;
-    const map = mapRef.current;
     const lGroup = liveLayerRef.current;
-    lGroup.clearLayers();
 
+    // 1. GPS Hassasiyet Halkası (kalıcı katman, yıkıp kurmaz)
     if (liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
-      L.circle([liveGpsPos.lat, liveGpsPos.lng], {
-        radius: Math.min(200, Math.max(20, liveGpsPos.accuracy || 35)),
-        color: '#0284c7',
-        fillColor: '#38bdf8',
-        fillOpacity: 0.2,
-        weight: 1.5
-      }).addTo(lGroup);
-      if (!isNavigating || !isRealGpsTracking) {
-        L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
-          radius: 6,
-          color: '#ffffff',
-          weight: 2.5,
-          fillColor: '#0284c7',
-          fillOpacity: 1
+      const radius = Math.min(200, Math.max(20, liveGpsPos.accuracy || 35));
+      if (!gpsCircleRef.current) {
+        gpsCircleRef.current = L.circle([liveGpsPos.lat, liveGpsPos.lng], {
+          radius,
+          color: '#0284c7',
+          fillColor: '#38bdf8',
+          fillOpacity: 0.2,
+          weight: 1.5
         }).addTo(lGroup);
+      } else {
+        gpsCircleRef.current.setLatLng([liveGpsPos.lat, liveGpsPos.lng]);
+        gpsCircleRef.current.setRadius(radius);
+      }
+
+      if (!isNavigating || !isRealGpsTracking) {
+        if (!gpsDotRef.current) {
+          gpsDotRef.current = L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
+            radius: 6,
+            color: '#ffffff',
+            weight: 2.5,
+            fillColor: '#0284c7',
+            fillOpacity: 1
+          }).addTo(lGroup);
+        } else {
+          gpsDotRef.current.setLatLng([liveGpsPos.lat, liveGpsPos.lng]);
+        }
+      } else if (gpsDotRef.current) {
+        lGroup.removeLayer(gpsDotRef.current);
+        gpsDotRef.current = null;
+      }
+    } else {
+      if (gpsCircleRef.current) {
+        lGroup.removeLayer(gpsCircleRef.current);
+        gpsCircleRef.current = null;
+      }
+      if (gpsDotRef.current) {
+        lGroup.removeLayer(gpsDotRef.current);
+        gpsDotRef.current = null;
       }
     }
 
-    if (!isNavigating || !telemetry) return;
-
-    // Kalan rota (Şablon: parlayan neon zümrüt yeşili karayolu şeridi!)
-    if (Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
-      L.polyline(telemetry.remainingPolyline, {
-        color: '#22c55e',
-        weight: 14,
-        opacity: 0.24
-      }).addTo(lGroup);
-      L.polyline(telemetry.remainingPolyline, {
-        color: '#064e3b',
-        weight: 9,
-        opacity: 0.65
-      }).addTo(lGroup);
-      L.polyline(telemetry.remainingPolyline, {
-        color: '#4ade80',
-        weight: 5.5,
-        opacity: 0.98
-      }).addTo(lGroup);
+    // Navigasyon kapalıysa canlı rota & araç katmanlarını temizle
+    if (!isNavigating || !telemetry) {
+      [remGlowRef, remCaseRef, remCoreRef, passedLineRef, vehicleMarkerRef].forEach((r) => {
+        if (r.current) {
+          lGroup.removeLayer(r.current);
+          r.current = null;
+        }
+      });
+      glideRef.current.active = false;
+      return;
     }
 
-    // Kat edilen rota izi (sıcak kehribar izi)
+    // 2. Kalıcı Kalan Rota (Neon Zümrüt Yeşili Şerit — yalnızca setLatLngs günceller!)
+    const remPts =
+      Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2
+        ? telemetry.remainingPolyline
+        : [];
+    if (remPts.length >= 2) {
+      if (!remGlowRef.current) {
+        remGlowRef.current = L.polyline(remPts, { color: '#22c55e', weight: 14, opacity: 0.24 }).addTo(lGroup);
+        remCaseRef.current = L.polyline(remPts, { color: '#064e3b', weight: 9, opacity: 0.65 }).addTo(lGroup);
+        remCoreRef.current = L.polyline(remPts, { color: '#4ade80', weight: 5.5, opacity: 0.98 }).addTo(lGroup);
+      } else {
+        remGlowRef.current.setLatLngs(remPts);
+        remCaseRef.current.setLatLngs(remPts);
+        remCoreRef.current.setLatLngs(remPts);
+      }
+    }
+
+    // 3. Kalıcı Kat Edilen Rota İzi (Kehribar)
     const passed = telemetry.passedPolyline || telemetry.traveledPolyline;
     if (Array.isArray(passed) && passed.length >= 2) {
-      L.polyline(passed, {
-        color: '#f59e0b',
-        weight: 6.5,
-        opacity: 0.92
-      }).addTo(lGroup);
+      if (!passedLineRef.current) {
+        passedLineRef.current = L.polyline(passed, { color: '#f59e0b', weight: 6.5, opacity: 0.92 }).addTo(lGroup);
+      } else {
+        passedLineRef.current.setLatLngs(passed);
+      }
     }
 
+    // 4. Hedef Koordinat & Yön Açısı
     const rawPos = telemetry.position;
-    let curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-    let curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+    let targetLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
+    let targetLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
 
-    // Canlı GPS açıkken araç rotadan >45m açıktaysa gerçek uydu koordinatında aksın,
-    // rota üzerindeyse (<=45m) yol şeridine pürüzsüz otursun!
     if (isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
-      if (!Number.isFinite(curLat) || !Number.isFinite(curLng)) {
-        curLat = liveGpsPos.lat;
-        curLng = liveGpsPos.lng;
+      if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) {
+        targetLat = liveGpsPos.lat;
+        targetLng = liveGpsPos.lng;
       } else {
-        const dLatM = (liveGpsPos.lat - curLat) * 111320;
+        const dLatM = (liveGpsPos.lat - targetLat) * 111320;
         const dLngM =
-          (liveGpsPos.lng - curLng) * 111320 * Math.max(0.2, Math.cos((curLat * Math.PI) / 180));
-        const gapMeters = Math.hypot(dLatM, dLngM);
-        if (gapMeters > 45) {
-          curLat = liveGpsPos.lat;
-          curLng = liveGpsPos.lng;
+          (liveGpsPos.lng - targetLng) * 111320 * Math.max(0.2, Math.cos((targetLat * Math.PI) / 180));
+        if (Math.hypot(dLatM, dLngM) > 45) {
+          targetLat = liveGpsPos.lat;
+          targetLng = liveGpsPos.lng;
         }
       }
     }
 
-    // İlerideki noktaya göre yön açısı (gerçek navigasyon yön oku!)
     let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : smoothHeadingRef.current;
-    if (!Number.isFinite(liveGpsPos?.heading) && Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
-      // 3-4 nokta ilerisine bakarak yumuşak yol açısı al
-      const lookIdx = Math.min(telemetry.remainingPolyline.length - 1, 3);
-      const nextPt = telemetry.remainingPolyline[lookIdx] || telemetry.remainingPolyline[1];
-      if (Number.isFinite(curLat) && Number.isFinite(curLng) && nextPt) {
-        headingDeg = computeBearingDeg(curLat, curLng, nextPt[0], nextPt[1]);
+    if (!Number.isFinite(liveGpsPos?.heading) && remPts.length >= 2 && Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
+      const lookIdx = Math.min(remPts.length - 1, 3);
+      const nextPt = remPts[lookIdx] || remPts[1];
+      if (nextPt) {
+        headingDeg = computeBearingDeg(targetLat, targetLng, nextPt[0], nextPt[1]);
       }
-    }
-
-    const nextSmoothHeading = smoothAngleDeg(smoothHeadingRef.current, headingDeg, 0.3);
-    smoothHeadingRef.current = nextSmoothHeading;
-    const isChase3d = isNavigating && cameraMode === 'chase3d';
-    if (isChase3d) {
-      setSmoothHeadingDeg(nextSmoothHeading);
     }
 
     const shownCash =
@@ -495,71 +635,93 @@ export default function NavMapCanvas({
       displayDrivenKm !== null && Number.isFinite(Number(displayDrivenKm))
         ? Number(displayDrivenKm)
         : Number(telemetry.currentKm) || 0;
+    const pillText = `${Math.round(shownCash).toLocaleString('tr-TR')} ₺ · ${shownKm.toFixed(1).replace('.', ',')} km`;
 
-    const liveCostStr = `${Math.round(shownCash).toLocaleString('tr-TR')} ₺`;
-    const liveKmStr = `${shownKm.toFixed(1).replace('.', ',')} km`;
+    if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
 
-    // Şablon: Parlayan altın sarısı 3D navigasyon oku + yanında cam maliyet·km etiketi!
-    // 3D Takip modunda harita (-heading) döndüğü için işaretçi (+heading) karşı-döndürülür.
-    const goldenArrowSvg = `
-      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 6px 14px rgba(245,158,11,0.65));">
-        <defs>
-          <linearGradient id="ypGoldArrow" x1="24" y1="4" x2="24" y2="42" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#fde047"/>
-            <stop offset="55%" stop-color="#f59e0b"/>
-            <stop offset="100%" stop-color="#d97706"/>
-          </linearGradient>
-        </defs>
-        <path d="M24 4L40 40L24 33L8 40L24 4Z" fill="url(#ypGoldArrow)" stroke="#fef9c3" stroke-width="2" stroke-linejoin="round"/>
-      </svg>
-    `;
-
-    const vehicleIcon = isChase3d
-      ? L.divIcon({
-          className: 'yp-live-vehicle',
-          html: `
-            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-62%) rotate(${Math.round(nextSmoothHeading)}deg);pointer-events:none;">
-              <div style="background:rgba(12,25,44,0.92);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:6px;font-variant-numeric:tabular-nums;">
-                ${liveCostStr} · ${liveKmStr}
-              </div>
-              <div style="width:52px;height:52px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;">
-                ${goldenArrowSvg}
-              </div>
+    // 5. Kalıcı Altın 3D Yön Oku İşaretçisini YALNIZCA İLK SEFERDE OLUŞTUR (DOM Yıkımı SIFIR!)
+    if (!vehicleMarkerRef.current) {
+      const goldenArrowSvg = `
+        <svg width="42" height="42" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 6px 14px rgba(245,158,11,0.65));">
+          <defs>
+            <linearGradient id="ypGoldArrow" x1="24" y1="4" x2="24" y2="42" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#fde047"/>
+              <stop offset="55%" stop-color="#f59e0b"/>
+              <stop offset="100%" stop-color="#d97706"/>
+            </linearGradient>
+          </defs>
+          <path d="M24 4L40 40L24 33L8 40L24 4Z" fill="url(#ypGoldArrow)" stroke="#fef9c3" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      `;
+      const persistentIcon = L.divIcon({
+        className: 'yp-live-vehicle',
+        html: `
+          <div class="yp-vehicle-shell" style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-68%);pointer-events:none;will-change:transform;">
+            <div class="yp-cost-pill" style="background:rgba(12,25,44,0.94);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:4px;font-variant-numeric:tabular-nums;">
+              ${pillText}
             </div>
-          `,
-          iconSize: [0, 0],
-          iconAnchor: [0, 0]
-        })
-      : L.divIcon({
-          className: 'yp-live-vehicle',
-          html: `
-            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-68%);pointer-events:none;">
-              <div style="background:rgba(12,25,44,0.92);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:4px;font-variant-numeric:tabular-nums;">
-                ${liveCostStr} · ${liveKmStr}
-              </div>
-              <div style="width:50px;height:50px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;transform:rotate(${Math.round(headingDeg)}deg);">
-                ${goldenArrowSvg}
-              </div>
+            <div class="yp-arrow-rotator" style="width:50px;height:50px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;transform:rotate(${Math.round(headingDeg)}deg);will-change:transform;">
+              ${goldenArrowSvg}
             </div>
-          `,
-          iconSize: [0, 0],
-          iconAnchor: [0, 0]
-        });
-
-    if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
-      L.marker([curLat, curLng], { icon: vehicleIcon, zIndexOffset: 1000 }).addTo(lGroup);
-      if (isChase3d) {
-        // Aracın arkasından ileriye bakan Google Maps takip görünümü (odağı ~170m ileriye al)
-        const ahead = offsetCoordAhead(curLat, curLng, nextSmoothHeading, 170);
-        const curZoom = map.getZoom();
-        if (curZoom < 15) {
-          map.setView(ahead, 16, { animate: true, duration: 0.35 });
-        } else {
-          map.panTo(ahead, { animate: true, duration: 0.25 });
-        }
-      } else if (autoFollow) {
-        map.panTo([curLat, curLng], { animate: true, duration: 0.35 });
+          </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0]
+      });
+      vehicleMarkerRef.current = L.marker([targetLat, targetLng], {
+        icon: persistentIcon,
+        zIndexOffset: 1000
+      }).addTo(lGroup);
+    } else {
+      // Yalnızca maliyet·km yazısını yerinde güncelle!
+      const el = vehicleMarkerRef.current.getElement();
+      const pillEl = el?.querySelector('.yp-cost-pill');
+      if (pillEl && pillEl.textContent !== pillText) {
+        pillEl.textContent = pillText;
       }
+    }
+
+    // 6. 60fps Kayış Hedefini Güncelle (Mevcut görsel konumdan kesintisiz hedefe kayar!)
+    const g = glideRef.current;
+    const now = performance.now();
+    const jumpMeters = g.active
+      ? Math.hypot(
+          (targetLat - g.curLat) * 111320,
+          (targetLng - g.curLng) * 111320 * Math.max(0.2, Math.cos((targetLat * Math.PI) / 180))
+        )
+      : Infinity;
+
+    if (!g.active || jumpMeters > 2500) {
+      g.active = true;
+      g.fromLat = targetLat;
+      g.fromLng = targetLng;
+      g.fromHeading = headingDeg;
+      g.curLat = targetLat;
+      g.curLng = targetLng;
+      g.curHeading = headingDeg;
+      g.toLat = targetLat;
+      g.toLng = targetLng;
+      g.toHeading = headingDeg;
+      g.startMs = now;
+      g.lastTargetMs = now;
+      g.durationMs = 0;
+      vehicleMarkerRef.current.setLatLng([targetLat, targetLng]);
+    } else {
+      const measuredInterval = g.lastTargetMs > 0 ? now - g.lastTargetMs : 120;
+      // Gerçek GPS (~1 Hz): 400–1150ms boyunca ipek gibi kayış; Simülasyon (100ms): 140ms kesintisiz kayış!
+      const adaptiveDur = isRealGpsTracking
+        ? Math.min(1150, Math.max(380, measuredInterval * 1.05))
+        : 140;
+
+      g.fromLat = g.curLat;
+      g.fromLng = g.curLng;
+      g.fromHeading = g.curHeading;
+      g.toLat = targetLat;
+      g.toLng = targetLng;
+      g.toHeading = headingDeg;
+      g.startMs = now;
+      g.lastTargetMs = now;
+      g.durationMs = adaptiveDur;
     }
   }, [
     leafletReady,
@@ -656,6 +818,7 @@ export default function NavMapCanvas({
       }`}
     >
       <div
+        ref={mapRotateWrapperRef}
         style={
           isChase3d
             ? {
@@ -665,7 +828,7 @@ export default function NavMapCanvas({
                 height: '100%',
                 transformOrigin: '50% 56%',
                 transform: `rotate(${(-smoothHeadingDeg).toFixed(1)}deg) scale(1.42)`,
-                transition: 'transform 260ms linear'
+                willChange: 'transform'
               }
             : {
                 position: 'absolute',

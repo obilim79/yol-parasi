@@ -188,8 +188,19 @@ function extractRoadRef(text = '') {
   return raw;
 }
 
-function buildLaneArrows(step, osmWay) {
-  // 1. OSRM gerçek şerit verisi varsa doğrudan onu kullan!
+function buildLaneArrows(step, osmWay, signTheme = 'state') {
+  const mod = String(step?.modifier || 'straight').toLowerCase();
+
+  // Şehir içi (BEYAZ) tabelada her zaman tek şeritli net dönüş oku göster!
+  if (signTheme === 'urban') {
+    let dir = 'straight';
+    if (mod.includes('uturn')) dir = 'uturn';
+    else if (mod.includes('left')) dir = mod.includes('slight') ? 'slight_left' : 'left';
+    else if (mod.includes('right')) dir = mod.includes('slight') ? 'slight_right' : 'right';
+    return [{ id: 'l0', dir, active: true }];
+  }
+
+  // 1. Otoyol / Devlet Yolunda OSRM gerçek şerit verisi varsa doğrudan onu kullan!
   if (Array.isArray(step?.lanes) && step.lanes.length > 0) {
     return step.lanes.slice(0, 4).map((l, idx) => {
       const ind = Array.isArray(l.indications) ? l.indications : ['straight'];
@@ -201,8 +212,7 @@ function buildLaneArrows(step, osmWay) {
     });
   }
 
-  // 2. Manevraya + OSM şerit sayısına göre gerçekçi şerit okları oluştur
-  const mod = String(step?.modifier || 'straight').toLowerCase();
+  // 2. Otoyol / Devlet Yolunda manevraya + OSM şerit sayısına göre gerçekçi çok şeritli oklar
   const totalLanes = Math.min(4, Math.max(2, osmWay?.lanes || 3));
 
   if (mod.includes('left')) {
@@ -417,7 +427,7 @@ export function resolveLiveRoadHudContext({
             ? `${currentRoadClean} → ${bannerStep?.title || ''}`.trim()
             : bannerStep?.title || '',
         modifier: mod,
-        lanes: buildLaneArrows(bannerStep, closestWay)
+        lanes: buildLaneArrows(bannerStep, closestWay, signTheme)
       }
     : null;
 
