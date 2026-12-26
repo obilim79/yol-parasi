@@ -1,0 +1,668 @@
+import React from 'react';
+import {
+  Navigation,
+  ShieldCheck,
+  Ship,
+  Plane,
+  Train,
+  ParkingSquare,
+  Flag,
+  CornerUpLeft,
+  CornerUpRight,
+  ArrowUp,
+  RotateCcw,
+  RefreshCw,
+  Volume2,
+  VolumeX,
+  LocateFixed,
+  Play,
+  Pause,
+  Film,
+  X,
+  Clock,
+  Route
+} from 'lucide-react';
+
+// ============================================================================
+// GERÇEK TÜRKİYE TRAFİK LEVHALARI (SVG) & ŞERİT OKLARI
+// ============================================================================
+function ManeuverArrowIcon({ step, className = 'w-7 h-7' }) {
+  if (!step) return <Navigation className={className} />;
+  if (step.kind === 'toll') return <ShieldCheck className={className} />;
+  if (step.kind === 'ferry') return <Ship className={className} />;
+  if (step.kind === 'flight' || step.kind === 'airport') return <Plane className={className} />;
+  if (step.kind === 'parking') return <ParkingSquare className={className} />;
+  if (step.kind === 'arrive') return <Flag className={className} />;
+  if (step.kind === 'transit' || step.kind === 'transfer') return <Train className={className} />;
+  const mod = String(step.modifier || '').toLowerCase();
+  if (mod.includes('uturn')) return <RotateCcw className={className} />;
+  if (step.maneuverType === 'roundabout' || step.maneuverType === 'rotary') {
+    return <RefreshCw className={className} />;
+  }
+  if (mod === 'slight left') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <path d="M14 20v-7.5a4 4 0 0 0-1.2-2.8L7 4" />
+        <path d="M13 4H7v6" />
+      </svg>
+    );
+  }
+  if (mod === 'slight right') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        <path d="M10 20v-7.5a4 4 0 0 1 1.2-2.8L17 4" />
+        <path d="M11 4h6v6" />
+      </svg>
+    );
+  }
+  if (mod.includes('left')) return <CornerUpLeft className={className} />;
+  if (mod.includes('right')) return <CornerUpRight className={className} />;
+  return <ArrowUp className={className} />;
+}
+
+function LaneArrowSvg({ dir = 'straight', active = true }) {
+  const cls = `w-4 h-4 ${active ? 'text-white' : 'text-white/40'}`;
+  if (dir === 'left' || dir === 'slight_left') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" className={cls}>
+        <path d="M15 20v-8a3 3 0 0 0-3-3H6" />
+        <path d="M10 5L6 9l4 4" />
+      </svg>
+    );
+  }
+  if (dir === 'right' || dir === 'slight_right') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" className={cls}>
+        <path d="M9 20v-8a3 3 0 0 1 3-3h6" />
+        <path d="M14 5l4 4-4 4" />
+      </svg>
+    );
+  }
+  if (dir === 'uturn') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" className={cls}>
+        <path d="M17 20v-9a5 5 0 0 0-10 0v5" />
+        <path d="M4 13l3 3 3-3" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" className={cls}>
+      <path d="M12 20V5" />
+      <path d="M7.5 9.5L12 5l4.5 4.5" />
+    </svg>
+  );
+}
+
+function TurkishTrafficSign({ sign }) {
+  const title = sign.distM ? `${sign.label} (~${sign.distM} m)` : sign.label;
+  const common = 'w-7 h-7 shrink-0 drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]';
+
+  if (sign.kind === 'y_junction') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M18 2 L34 30 H2 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+        <path d="M18 26 V17 M18 17 L13 12 M18 17 L23 12" stroke="#0f172a" strokeWidth="2.6" strokeLinecap="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'mandatory_left') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <circle cx="16" cy="16" r="14.5" fill="#1d4ed8" stroke="#ffffff" strokeWidth="2" />
+        <path d="M20 23 v-7 a3 3 0 0 0 -3 -3 h-6" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" fill="none" />
+        <path d="M14.5 9.5 L10.5 13 L14.5 16.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'mandatory_right') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <circle cx="16" cy="16" r="14.5" fill="#1d4ed8" stroke="#ffffff" strokeWidth="2" />
+        <path d="M12 23 v-7 a3 3 0 0 1 3 -3 h6" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" fill="none" />
+        <path d="M17.5 9.5 L21.5 13 L17.5 16.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'mandatory_straight') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <circle cx="16" cy="16" r="14.5" fill="#1d4ed8" stroke="#ffffff" strokeWidth="2" />
+        <path d="M16 24 V9 M11.5 13.5 L16 9 L20.5 13.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'roundabout') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <circle cx="16" cy="16" r="14.5" fill="#1d4ed8" stroke="#ffffff" strokeWidth="2" />
+        <circle cx="16" cy="16" r="6.5" stroke="#ffffff" strokeWidth="2.4" strokeDasharray="7 4" fill="none" />
+        <path d="M19 9 L22.5 10.5 L20.5 13.5" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'uturn') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <circle cx="16" cy="16" r="14.5" fill="#1d4ed8" stroke="#ffffff" strokeWidth="2" />
+        <path d="M20 23 V14 a4.5 4.5 0 0 0 -9 0 v6" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" fill="none" />
+        <path d="M8.5 17.5 L11 20.5 L13.5 17.5" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'stop') {
+    return (
+      <svg viewBox="0 0 32 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <polygon points="10,2 22,2 30,10 30,22 22,30 10,30 2,22 2,10" fill="#dc2626" stroke="#ffffff" strokeWidth="2" />
+        <text x="16" y="19.5" textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="900">DUR</text>
+      </svg>
+    );
+  }
+  if (sign.kind === 'yield') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M2 3 H34 L18 30 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'traffic_light') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M18 2 L34 30 H2 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+        <rect x="15" y="11" width="6" height="15" rx="2" fill="#0f172a" />
+        <circle cx="18" cy="14" r="1.6" fill="#ef4444" />
+        <circle cx="18" cy="18.5" r="1.6" fill="#f59e0b" />
+        <circle cx="18" cy="23" r="1.6" fill="#22c55e" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'eds') {
+    return (
+      <div
+        title={title}
+        className="h-7 px-2 rounded-lg bg-rose-600 border-2 border-white text-white text-[9px] font-black flex items-center gap-1 shadow-md"
+      >
+        <span>📷</span>
+        <span>EDS</span>
+      </div>
+    );
+  }
+  if (sign.kind === 'bump') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M18 2 L34 30 H2 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+        <path d="M9 25 H13 Q18 17 23 25 H27" stroke="#0f172a" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'pedestrian') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M18 2 L34 30 H2 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+        <circle cx="18" cy="13" r="2" fill="#0f172a" />
+        <path d="M18 16 V22 M15 19 L18 17 L21 19 M15.5 26 L18 22 L20.5 26" stroke="#0f172a" strokeWidth="2" strokeLinecap="round" fill="none" />
+      </svg>
+    );
+  }
+  if (sign.kind === 'rail') {
+    return (
+      <svg viewBox="0 0 36 32" className={common} role="img" aria-label={title}>
+        <title>{title}</title>
+        <path d="M18 2 L34 30 H2 Z" fill="#ffffff" stroke="#dc2626" strokeWidth="3.2" strokeLinejoin="round" />
+        <path d="M13 15 L23 25 M23 15 L13 25" stroke="#0f172a" strokeWidth="2.4" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <div
+      title={title}
+      className="h-7 px-2 rounded-lg bg-amber-500 border-2 border-white text-slate-950 text-[9px] font-black flex items-center shadow-md"
+    >
+      HGS
+    </div>
+  );
+}
+
+function formatEtaClock(remainingMin) {
+  const mins = Math.max(0, Math.round(Number(remainingMin) || 0));
+  const eta = new Date(Date.now() + mins * 60 * 1000);
+  const hh = String(eta.getHours()).padStart(2, '0');
+  const mm = String(eta.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+// ============================================================================
+// ANA CANLI NAVİGASYON HUD BİLEŞENİ (PRO COCKPIT ŞABLONU)
+// ============================================================================
+export default function LiveNavigationHud({
+  bannerStep,
+  nextAfterNextStep,
+  distanceToNextEventKm,
+  roadHud,
+  liveSpeedKmh,
+  liveCashTotal,
+  liveFuelCost,
+  liveTollAndOtherCost,
+  plannedEstimateCost,
+  effectiveDrivenKm,
+  remainingKm,
+  remainingMin,
+  progressPct,
+  currentKm,
+  totalDistanceKm,
+  isRealGpsTracking,
+  isSimulating,
+  simSpeed,
+  voiceEnabled,
+  checkpointToast,
+  formatDistTr,
+  formatDurationTr,
+  onToggleVoice,
+  onStopNavigation,
+  onToggleRealGps,
+  onToggleSimulate,
+  onChangeSimSpeed,
+  onScrubKm,
+  onResetSim,
+  onOpenAnimModal
+}) {
+  const speedLimitKmh = Number(roadHud?.speedLimitKmh) || 50;
+  const speedVal = Math.max(0, Math.round(Number(liveSpeedKmh) || 0));
+  const isOverspeeding = speedVal > speedLimitKmh + 2;
+  const etaClock = formatEtaClock(remainingMin);
+  const gantry = roadHud?.gantry;
+  const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
+  const nextDistLabel =
+    bannerStep && bannerStep.kind !== 'arrive' && Number.isFinite(distanceToNextEventKm)
+      ? formatDistTr(distanceToNextEventKm)
+      : Number.isFinite(distanceToNextEventKm) && distanceToNextEventKm > 0.02
+      ? formatDistTr(distanceToNextEventKm)
+      : '0 m';
+
+  const leftArrowDir = gantry?.leftModifier?.includes('right')
+    ? 'right'
+    : gantry?.leftModifier?.includes('left')
+    ? 'left'
+    : 'straight';
+
+  return (
+    <>
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR | SAĞ HIZ & HIZ LİMİTİ */}
+      <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
+        <div className="flex items-start justify-between gap-2 sm:gap-3">
+          {/* SOL BLOK: Manevra + Sonra + Yeşil Otoyol/Şerit Tabelası + Trafik Levhaları */}
+          <div className="pointer-events-auto flex flex-col gap-1.5 min-w-0 max-w-[65%] sm:max-w-[395px]">
+            {/* 1A. Birincil Manevra Kartı */}
+            <div className="rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden">
+              <div className="px-3 py-2 flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/35 text-white flex items-center justify-center shrink-0">
+                  <ManeuverArrowIcon step={bannerStep} className="w-6 h-6" />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="text-xl sm:text-2xl font-black tabular-nums tracking-tight leading-none text-white">
+                    {nextDistLabel}
+                  </div>
+                  <div className="text-[11px] font-bold text-sky-200/90 truncate mt-0.5">
+                    {bannerStep?.title || 'Düz Devam Edin'}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onToggleVoice}
+                  title={voiceEnabled ? 'Sesi Kapat' : 'Türkçe Sesli Tarif'}
+                  className={`p-1.5 rounded-xl border transition shrink-0 ${
+                    voiceEnabled
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-slate-900/70 border-white/15 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              {/* "sonra" Alt Şeridi */}
+              <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold text-sky-200/90">
+                {isRealGpsTracking && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    GPS
+                  </span>
+                )}
+                <span className="text-sky-300/80 shrink-0">sonra</span>
+                <ManeuverArrowIcon
+                  step={nextAfterNextStep || bannerStep}
+                  className="w-3.5 h-3.5 text-white shrink-0"
+                />
+                <span className="truncate text-white/90">
+                  {nextAfterNextStep?.roadOrLine ||
+                    nextAfterNextStep?.title ||
+                    bannerStep?.roadOrLine ||
+                    roadHud?.roadName ||
+                    'Ana Yol'}
+                </span>
+              </div>
+            </div>
+
+            {/* 1B. Türkiye Yeşil Üst Yön & Şerit Tabelası (Gantry) */}
+            {gantry && (
+              <div className="rounded-xl bg-[#0b1629]/90 border border-white/15 p-1.5 flex items-stretch gap-1.5 shadow-xl backdrop-blur-lg">
+                {/* Sol mini şerit ayrım kutusu */}
+                <div className="w-8 rounded-lg bg-[#162338] border border-white/10 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 24 28" className="w-5 h-6" fill="none">
+                    <path d="M14 25 V5 M10.5 8.5 L14 5 L17.5 8.5" stroke="rgba(255,255,255,0.35)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                    {leftArrowDir === 'right' ? (
+                      <path d="M14 25 V16 C14 13 16 11 20 9 M16.5 7.5 L20.5 8.5 L19 12.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                    ) : leftArrowDir === 'left' ? (
+                      <path d="M14 25 V16 C14 13 12 11 6 9 M9.5 7.5 L5.5 8.5 L7 12.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                    ) : (
+                      <path d="M14 25 V5 M10.5 8.5 L14 5 L17.5 8.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                    )}
+                  </svg>
+                </div>
+
+                {/* Sol Yeşil Mahalle/Cadde Tabelası */}
+                <div className="rounded-lg bg-[#0d6e47] border border-white/80 px-2 py-1 text-white flex flex-col justify-between min-w-[74px] max-w-[116px] shrink-0">
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black tracking-wide truncate leading-tight">
+                      {gantry.leftHeader}
+                    </div>
+                    <div className="text-[9px] font-semibold text-emerald-100 truncate leading-tight">
+                      {gantry.leftSub}
+                    </div>
+                  </div>
+                  <div className="flex justify-center pt-0.5">
+                    <LaneArrowSvg dir={leftArrowDir} active />
+                  </div>
+                </div>
+
+                {/* Sağ Yeşil Ana Yol / D-200 / O-5 Şerit Tabelası */}
+                <div className="rounded-lg bg-[#0d6e47] border border-white/80 px-2 py-1 text-white flex flex-col justify-between flex-1 min-w-0">
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-black tracking-wide truncate leading-tight">
+                      {gantry.rightHeader}
+                    </div>
+                    <div className="flex items-center gap-1 mt-0.5 min-w-0">
+                      {gantry.rightRef && (
+                        <span className="px-1 py-[1px] rounded bg-[#1557a8] border border-white/85 text-[8px] font-black leading-none shrink-0">
+                          {gantry.rightRef}
+                        </span>
+                      )}
+                      <span className="text-[9px] font-extrabold uppercase truncate leading-tight text-white">
+                        {gantry.rightSub}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-around pt-1 mt-0.5 divide-x divide-white/35">
+                    {(gantry.lanes || []).map((lane) => (
+                      <div key={lane.id} className="flex-1 flex justify-center">
+                        <LaneArrowSvg dir={lane.dir} active={lane.active} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 1C. Canlı Trafik Levhaları Şeridi (OSM + Manevra) */}
+            {signs.length > 0 && (
+              <div className="flex items-center gap-1.5 pl-0.5">
+                {signs.map((sign) => (
+                  <TurkishTrafficSign key={sign.kind} sign={sign} />
+                ))}
+                {roadHud?.speedLimitSource === 'osm' && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-slate-950/80 border border-white/15 text-[9px] font-extrabold text-sky-300 backdrop-blur-md">
+                    Canlı Levha · OSM
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* SAĞ BLOK: Dijital Hız Göstergesi + Anlık Hız Limiti Levhası (Aşımda Kırmızı Alarm!) */}
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+            <div
+              data-testid="live-speed-hud"
+              data-overspeed={isOverspeeding ? 'true' : 'false'}
+              className={`rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 flex items-center gap-2.5 sm:gap-3.5 backdrop-blur-xl transition-all duration-300 ${
+                isOverspeeding
+                  ? 'bg-gradient-to-br from-[#2f101c]/95 to-[#151728]/95 border-2 border-rose-500/90 shadow-[0_0_28px_rgba(244,63,94,0.48)]'
+                  : 'bg-[#0e1e38]/95 border border-sky-300/25 shadow-[0_12px_32px_rgba(0,0,0,0.5)]'
+              }`}
+            >
+              <div className="text-right leading-none">
+                <div
+                  className={`text-4xl sm:text-5xl font-black tabular-nums tracking-tight leading-none ${
+                    isOverspeeding
+                      ? 'text-rose-500 drop-shadow-[0_0_12px_rgba(244,63,94,0.65)]'
+                      : 'text-white'
+                  }`}
+                >
+                  {speedVal}
+                </div>
+                <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 mt-0.5">
+                  km/s {isOverspeeding ? '· AŞIM!' : ''}
+                </div>
+              </div>
+
+              {/* Türkiye Hız Sınırı Levhası (Aşımda Kırmızı Nabız Halkalı!) */}
+              <div className="relative flex items-center justify-center shrink-0">
+                {isOverspeeding && (
+                  <>
+                    <span className="absolute -inset-2 rounded-full border-2 border-rose-500/60 animate-ping" />
+                    <span className="absolute -inset-1.5 rounded-full border border-rose-400/70" />
+                  </>
+                )}
+                <div
+                  title={`Anlık Hız Limiti: ${speedLimitKmh} km/s (${
+                    roadHud?.speedLimitSource === 'osm'
+                      ? 'OpenStreetMap canlı yol levhası'
+                      : 'Türkiye Karayolları yasal limiti'
+                  })`}
+                  className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white border-[5px] border-red-600 text-slate-950 font-black text-lg sm:text-xl tabular-nums flex items-center justify-center shadow-lg"
+                >
+                  {speedLimitKmh}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Gişe / Köprü / Aktarma Geçiş Bildirimi */}
+        {checkpointToast && (
+          <div className="pointer-events-auto mt-2 mx-auto w-fit px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-xl flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4" />
+            <span>{checkpointToast.title}</span>
+            <span>+{(Number(checkpointToast.amount) || 0).toLocaleString('tr-TR')} ₺</span>
+          </div>
+        )}
+      </div>
+
+      {/* 2. ALT CAM TAKSİMETRE HUD'U (ŞABLON TASARIMI + GERÇEK GPS'TE SADE, SİMÜLASYONDA TAM KONTROL) */}
+      <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
+        <div
+          data-testid="live-bottom-hud"
+          className={`rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl ${
+            isRealGpsTracking ? 'px-4 py-3 space-y-2.5' : 'px-4 py-3 space-y-2.5'
+          }`}
+        >
+          {/* Üst Yol Çizelge Doğrusu (Yeşil → Sarı Şablon Çubuğu) */}
+          <div className="relative flex items-center">
+            <div
+              className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
+              role="progressbar"
+              aria-label="Yol Çizelge Doğrusu"
+              aria-valuenow={Math.round(Number(progressPct) || 0)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-400 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
+              />
+            </div>
+
+            {!isRealGpsTracking && (
+              <input
+                type="range"
+                min="0"
+                max={Math.max(0.1, Number(totalDistanceKm) || 1)}
+                step="0.1"
+                value={currentKm}
+                onChange={(e) => onScrubKm(Number(e.target.value))}
+                aria-label="Rota İlerleme Kaydırıcısı"
+                className="absolute inset-0 w-full h-4 -top-1 opacity-0 cursor-pointer"
+              />
+            )}
+          </div>
+
+          {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre | Çıkış X */}
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
+                {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2
+                })}{' '}
+                ₺
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
+                <span className="text-slate-300">Gerçekleşen</span>
+                <span className="text-slate-400">
+                  Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
+                </span>
+                {isRealGpsTracking && (
+                  <button
+                    type="button"
+                    onClick={onToggleRealGps}
+                    title="Canlı GPS Takibini Durdur"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                  >
+                    <LocateFixed className="w-2.5 h-2.5" />
+                    GPS Aktif
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="text-right">
+                <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
+                  <Route className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>{formatDistTr(Number(remainingKm) || 0)}</span>
+                </div>
+                <div className="mt-1 flex items-center justify-end gap-2 text-[11px] font-bold text-slate-300 tabular-nums">
+                  <span className="inline-flex items-center gap-1" title="Tahmini Varış Saati">
+                    <Clock className="w-3 h-3 text-slate-400" />
+                    {etaClock}
+                  </span>
+                  <span className="text-sky-300">{formatDurationTr(Number(remainingMin) || 0)}</span>
+                  <span className="hidden sm:inline text-orange-300/90" title="Gerçek Gidilen Mesafe">
+                    · {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onStopNavigation}
+                title="Navigasyonu Bitir"
+                aria-label="Bitir"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
+          {!isRealGpsTracking && (
+            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                  Yakıt:{' '}
+                  <b className="text-emerald-400">
+                    {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
+                  </b>
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                  Gişe/Bilet:{' '}
+                  <b className="text-amber-400">
+                    {Math.round(Number(liveTollAndOtherCost) || 0).toLocaleString('tr-TR')} ₺
+                  </b>
+                </span>
+                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300">
+                  Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleSimulate}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                    isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  {isSimulating ? 'Duraklat' : 'Sür'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleRealGps}
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border bg-slate-900 border-slate-700 text-sky-400 hover:border-sky-400"
+                >
+                  <LocateFixed className="w-3.5 h-3.5" />
+                  Gerçek GPS
+                </button>
+
+                <select
+                  value={simSpeed}
+                  onChange={(e) => onChangeSimSpeed(Number(e.target.value))}
+                  aria-label="Simülasyon Hızı"
+                  className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
+                >
+                  <option value={1}>1x</option>
+                  <option value={10}>10x</option>
+                  <option value={30}>30x</option>
+                  <option value={80}>80x</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={onResetSim}
+                  title="Sıfırla"
+                  className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenAnimModal}
+                  title="Animasyon / GIF"
+                  className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

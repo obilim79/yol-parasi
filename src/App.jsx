@@ -97,6 +97,11 @@ import {
 } from './utils/alternativeTransitEngine';
 import { getUrbanTransitForCity } from './data/urbanTransitData';
 import { formatStreetPointLabel } from './data/streetCatalog';
+import LiveNavigationHud from './components/LiveNavigationHud';
+import {
+  fetchLiveRoadContextAround,
+  resolveLiveRoadHudContext
+} from './utils/roadSignsService';
 
 function formatDurationTr(min) {
   const m = Math.max(1, Math.round(min || 0));
@@ -195,6 +200,14 @@ function parseClientOsrmSteps(route, fallbackLat, fallbackLng) {
         instruction = `${roadLabel} boyunca ilerleyin`;
       }
 
+      const firstInter = Array.isArray(s.intersections) ? s.intersections[0] : null;
+      const lanes = Array.isArray(firstInter?.lanes)
+        ? firstInter.lanes.map((l) => ({
+            valid: Boolean(l.valid),
+            indications: Array.isArray(l.indications) ? l.indications : ['straight']
+          }))
+        : null;
+
       steps.push({
         id: `osrm_c_${steps.length}`,
         atKm: Number(cumKm.toFixed(2)),
@@ -206,6 +219,9 @@ function parseClientOsrmSteps(route, fallbackLat, fallbackLng) {
         title,
         instruction,
         roadOrLine: roadLabel,
+        ref: s.ref || '',
+        destinations: s.destinations || '',
+        lanes,
         lat: Number((loc[1] ?? fallbackLat).toFixed(6)),
         lng: Number((loc[0] ?? fallbackLng).toFixed(6)),
         checkpointCost: 0
@@ -393,6 +409,13 @@ export default function App() {
   const [checkpointToast, setCheckpointToast] = useState(null);
   const [tripSummaryModal, setTripSummaryModal] = useState(null);
 
+  // ROTA DIŞI YENİDEN HESAPLAMADA SIFIRLANMAYAN GERÇEK GPS ODOMETRE & MALİYET DEFTERİ
+  const [gpsOdometerKm, setGpsOdometerKm] = useState(0);
+  const [gpsAccruedFuelCost, setGpsAccruedFuelCost] = useState(0);
+  const [gpsAccruedTollCost, setGpsAccruedTollCost] = useState(0);
+  const [tripPlannedEstimate, setTripPlannedEstimate] = useState(null);
+  const [osmRoadSnapshot, setOsmRoadSnapshot] = useState(null);
+
   const gpsWatchRef = useRef(null);
   const prevCrossedRef = useRef(0);
   const lastSpokenRef = useRef(null);
@@ -404,6 +427,11 @@ export default function App() {
   const gpsFirstFixRef = useRef(false);
   const gpsStageRef = useRef('high');
   const wakeLockRef = useRef(null);
+  const gpsCrossedTollIdsRef = useRef(new Set());
+  const isRealGpsRef = useRef(false);
+  const liveTollGatesRef = useRef([]);
+  const activeAxleClassRef = useRef(1);
+  const calcResultRef = useRef(null);
 
   // MODALLAR
   const [showAnimModal, setShowAnimModal] = useState(false);
@@ -870,19 +898,126 @@ export default function App() {
     [itinerary, currentKm]
   );
 
-  // Üst yönlendirme bandında & seste her zaman SIRADAKİ manevrayı (sağa/sola ok + sokak/cadde adı) göster
-  const bannerStep = useMemo(() => {
-    if (!telemetry) return null;
+  // Üst yönlendirme bandında & seste her zaman SIRADAKİ manevrayı + bir sonraki ("sonra") adımı göster
+  const bannerStepIdx = useMemo(() => {
+    if (!telemetry || !Array.isArray(itinerary?.steps) || itinerary.steps.length === 0) return 0;
     if (telemetry.nextStep && (telemetry.remainingKm > 0.03 || telemetry.currentStep?.kind === 'depart')) {
-      return telemetry.nextStep;
+      return Math.min(itinerary.steps.length - 1, (telemetry.currentStepIdx || 0) + 1);
     }
-    return telemetry.currentStep;
-  }, [telemetry]);
+    return telemetry.currentStepIdx || 0;
+  }, [telemetry, itinerary]);
 
-  // Rota veya mod değiştiğinde canlı sayacı sıfırla
+  const bannerStep = itinerary?.steps?.[bannerStepIdx] || telemetry?.currentStep || null;
+  const nextAfterNextStep = itinerary?.steps?.[bannerStepIdx + 1] || null;
+
+  // ROTA DIŞINA ÇIKILSA DA SIFIRLANMAYAN GERÇEKLEŞEN MALİYET (Gerçek GPS Odometresinden!)
+  const useGpsOdometer = isRealGpsTracking || gpsOdometerKm > 0;
+  const effectiveDrivenKm = useGpsOdometer ? gpsOdometerKm : Number(telemetry.currentKm) || 0;
+  const effectiveLiveFuelCost = useGpsOdometer
+    ? gpsAccruedFuelCost
+    : Number(telemetry.liveFuelOrMeterCost) || 0;
+  const effectiveLiveTollAndOtherCost = useGpsOdometer
+    ? gpsAccruedTollCost +
+      (Number(telemetry.liveTicketCost) || 0) +
+      (Number(telemetry.liveParkingCost) || 0)
+    : (Number(telemetry.liveTollAndFerryCost) || 0) +
+      (Number(telemetry.liveTicketCost) || 0) +
+      (Number(telemetry.liveParkingCost) || 0);
+  const effectiveLiveCashTotal = Number((effectiveLiveFuelCost + effectiveLiveTollAndOtherCost).toFixed(2));
+  const effectiveProgressPct = useGpsOdometer
+    ? Math.min(
+        100,
+        Math.max(
+          0,
+          (effectiveDrivenKm /
+            Math.max(0.1, effectiveDrivenKm + (Number(telemetry.remainingKm) || 0))) *
+            100
+        )
+      )
+    : Number(telemetry.progressPct) || 0;
+  const lockedPlannedCost =
+    tripPlannedEstimate?.cost ??
+    (navSourceMode === 'alternatif'
+      ? Number(activeSmartAlternative?.totalCost) || 0
+      : Number(activeOption?.totalCost) || 0);
+
+  // Canlı OpenStreetMap Overpass Hız Limiti & Trafik Levhası Çekici (~350m hücre önbellekli)
+  const navCoordLat =
+    isRealGpsTracking && Number.isFinite(liveGpsPos?.lat)
+      ? liveGpsPos.lat
+      : Array.isArray(telemetry.position)
+      ? telemetry.position[0]
+      : fromPoint.lat;
+  const navCoordLng =
+    isRealGpsTracking && Number.isFinite(liveGpsPos?.lng)
+      ? liveGpsPos.lng
+      : Array.isArray(telemetry.position)
+      ? telemetry.position[1]
+      : fromPoint.lng;
+  const osmCellKey =
+    isNavigating && Number.isFinite(navCoordLat) && Number.isFinite(navCoordLng)
+      ? `${(Math.round(navCoordLat * 250) / 250).toFixed(3)},${(Math.round(navCoordLng * 250) / 250).toFixed(3)}`
+      : '';
+
+  useEffect(() => {
+    if (!isNavigating || !osmCellKey) return;
+    let cancelled = false;
+    fetchLiveRoadContextAround(navCoordLat, navCoordLng, 520).then((snap) => {
+      if (!cancelled && snap) setOsmRoadSnapshot(snap);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNavigating, osmCellKey]);
+
+  const fallbackLegalLimitKmh = useMemo(() => {
+    const dyn = computeDynamicSegmentSpeed({
+      currentKm,
+      itinerary,
+      vehicleType: activeVehicle.vehicleType,
+      cargoTons: activeVehicle.cargoTons || 0,
+      trafficLevel,
+      isTollFree: Boolean(selectedRouteAlt?.isTollFree),
+      prevSpeedKmh: null,
+      tickPhase: 0
+    });
+    return dyn.speedLimitKmh || 50;
+  }, [currentKm, itinerary, activeVehicle.vehicleType, activeVehicle.cargoTons, trafficLevel, selectedRouteAlt?.isTollFree]);
+
+  const roadHud = useMemo(
+    () =>
+      resolveLiveRoadHudContext({
+        lat: navCoordLat,
+        lng: navCoordLng,
+        vehicleType: activeVehicle.vehicleType,
+        bannerStep,
+        nextAfterNextStep,
+        distanceToNextKm: telemetry.distanceToNextEventKm,
+        fromPoint,
+        toPoint,
+        fallbackSpeedLimitKmh: fallbackLegalLimitKmh,
+        osmSnapshot: osmRoadSnapshot
+      }),
+    [
+      navCoordLat,
+      navCoordLng,
+      activeVehicle.vehicleType,
+      bannerStep,
+      nextAfterNextStep,
+      telemetry.distanceToNextEventKm,
+      fromPoint,
+      toPoint,
+      fallbackLegalLimitKmh,
+      osmRoadSnapshot
+    ]
+  );
+
+  // Rota veya mod değiştiğinde rota konumunu sıfırla (NOT: Gerçek GPS odometresi & gerçekleşen maliyet ASLA sıfırlanmaz!)
   useEffect(() => {
     setCurrentKm(0);
-    setIsSimulating(false);
+    if (!isRealGpsRef.current) {
+      setIsSimulating(false);
+    }
     setCheckpointToast(null);
     prevCrossedRef.current = 0;
     lastSpokenRef.current = null;
@@ -983,10 +1118,14 @@ export default function App() {
     selectedRouteAlt?.isTollFree
   ]);
 
-  // Her renderda güncel rotayı ref'te tut (watchPosition eski rotada takılı kalmasın!)
+  // Her renderda güncel rotayı & GPS defteri referanslarını tut (watchPosition eski veride takılı kalmasın!)
   itineraryRef.current = itinerary;
+  isRealGpsRef.current = isRealGpsTracking;
+  liveTollGatesRef.current = liveTollGates;
+  activeAxleClassRef.current = activeVehicle?.axleClass || 1;
+  calcResultRef.current = calculationResult;
 
-  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Rota Dışı Yeniden Hesaplama + WakeLock)
+  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Odometre Maliyeti + Rota Dışı Yeniden Hesaplama + WakeLock)
   const stopRealGpsTracking = useCallback(() => {
     if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(gpsWatchRef.current);
@@ -1002,6 +1141,7 @@ export default function App() {
     }
     prevGpsFixRef.current = null;
     gpsFirstFixRef.current = false;
+    isRealGpsRef.current = false;
     setIsRealGpsTracking(false);
   }, []);
 
@@ -1025,12 +1165,14 @@ export default function App() {
         let resolvedHeading =
           Number.isFinite(heading) && heading >= 0 && heading <= 360 ? heading : undefined;
 
+        let validMovedKm = 0;
         if (prevFix) {
           const movedKm = calculateHaversineKm(prevFix.lat, prevFix.lng, latitude, longitude);
           const movedMeters = movedKm * 1000;
           const dtSec = Math.max(0.5, (nowMs - prevFix.ts) / 1000);
+          const impliedKmh = (movedKm / dtSec) * 3600;
           if (kmh === null) {
-            kmh = movedMeters >= 2.5 ? Math.min(220, Math.round((movedKm / dtSec) * 3600)) : 0;
+            kmh = movedMeters >= 2.5 ? Math.min(220, Math.round(impliedKmh)) : 0;
           }
           if (resolvedHeading === undefined && movedMeters >= 4) {
             const toRad = (d) => (d * Math.PI) / 180;
@@ -1041,6 +1183,17 @@ export default function App() {
                 Math.cos(toRad(latitude)) *
                 Math.cos(toRad(longitude - prevFix.lng));
             resolvedHeading = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+          }
+
+          // 2. GERÇEK ODOMETRE & MALİYET BİRİKİMİ (Rota dışına çıkılsa da sıfırlanmaz!)
+          // Sabit dururken GPS sapmasını (<=4m) ve sıçrama hatalarını (>1.2km veya >240 km/s) filtrele
+          if (
+            movedMeters >= 4 &&
+            movedMeters <= 1200 &&
+            impliedKmh <= 240 &&
+            (accuracy || 25) <= 150
+          ) {
+            validMovedKm = movedKm;
           }
         }
         if (kmh === null) kmh = 0;
@@ -1057,6 +1210,44 @@ export default function App() {
         });
 
         const curItin = itineraryRef.current;
+
+        // 2b. Gidilen gerçek km'yi ve anlık yakıt/taksimetre maliyetini sürekli ekle!
+        if (validMovedKm > 0) {
+          const cr = curItin?.continuousRate;
+          const calc = calcResultRef.current;
+          const fallbackUrban = calc ? ((calc.effCityCons || 7) / 100) * (calc.unitPrice || 72) : 4.5;
+          const fallbackHwy = calc ? ((calc.effHwyCons || 5.2) / 100) * (calc.unitPrice || 72) : 3.4;
+          const perKmRate = cr
+            ? kmh <= 60
+              ? Number(cr.perKmUrban) || fallbackUrban
+              : Number(cr.perKmHighway) || fallbackHwy
+            : kmh <= 60
+            ? fallbackUrban
+            : fallbackHwy;
+
+          const deltaCost = validMovedKm * perKmRate;
+          setGpsOdometerKm((prev) => Number((prev + validMovedKm).toFixed(3)));
+          setGpsAccruedFuelCost((prev) => Number((prev + deltaCost).toFixed(3)));
+        }
+
+        // 2c. Gerçek GPS konumundan gişe / köprü geçişlerini doğrudan yakala (rota dışından geçilse bile!)
+        const gates = liveTollGatesRef.current || [];
+        const axle = activeAxleClassRef.current || 1;
+        for (const gate of gates) {
+          if (gpsCrossedTollIdsRef.current.has(gate.id)) continue;
+          const dGateKm = calculateHaversineKm(latitude, longitude, gate.lat, gate.lng);
+          const triggerRadiusKm = Math.min(0.65, Math.max(0.25, (gate.radiusKm || 2) * 0.2));
+          if (dGateKm <= triggerRadiusKm) {
+            const tollPrice = Number(gate.prices?.[axle] ?? gate.prices?.[1] ?? 0);
+            if (tollPrice > 0) {
+              gpsCrossedTollIdsRef.current.add(gate.id);
+              setGpsAccruedTollCost((prev) => Number((prev + tollPrice).toFixed(2)));
+              setCheckpointToast({ title: `${gate.name} Gişesi`, amount: tollPrice });
+              setTimeout(() => setCheckpointToast(null), 3500);
+            }
+          }
+        }
+
         if (!curItin) return;
 
         const projected = projectGpsOntoRoute(
@@ -1072,7 +1263,7 @@ export default function App() {
           gpsFirstFixRef.current = true;
           showToast(
             'ok',
-            `Canlı GPS bağlandı (±${Math.round(accuracy || 20)} m hassasiyet) — hareket ettikçe maliyet artacak!`
+            `Canlı GPS bağlandı (±${Math.round(accuracy || 20)} m) — gidilen gerçek km'den maliyet hesaplanıyor!`
           );
           if (projected && projected.offRouteMeters > 400) {
             lastRerouteMsRef.current = Date.now();
@@ -1093,13 +1284,16 @@ export default function App() {
 
         if (projected && Number.isFinite(projected.snappedKm)) {
           setCurrentKm(projected.snappedKm);
-          // Rotadan >250 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla
+          // Rotadan >250 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla (Maliyet & km SIFIRLANMAZ!)
           if (
             projected.offRouteMeters > 250 &&
             Date.now() - lastRerouteMsRef.current > 15000
           ) {
             lastRerouteMsRef.current = Date.now();
-            showToast('info', 'Rotadan çıkıldı — gerçek konumunuzdan rota yeniden hesaplanıyor...');
+            showToast(
+              'info',
+              'Rotadan çıkıldı — yeni rota hesaplanıyor (gerçekleşen maliyet ve gidilen km korunuyor)...'
+            );
             setFromPoint((prev) => ({
               ...prev,
               lat: Number(latitude.toFixed(6)),
@@ -1279,8 +1473,27 @@ export default function App() {
   };
 
   const startNavigation = (source = 'standard') => {
+    const initPlannedCost =
+      source === 'alternatif'
+        ? Number(activeSmartAlternative?.totalCost) || 0
+        : Number(activeOption?.totalCost) || 0;
+    const initPlannedKm =
+      source === 'alternatif'
+        ? Number(activeSmartAlternative?.itinerary?.totalDistanceKm) || itinerary.totalDistanceKm
+        : itinerary.totalDistanceKm;
+
     setNavSourceMode(source);
     setPickMode(null);
+    setTripPlannedEstimate({
+      cost: initPlannedCost,
+      distanceKm: initPlannedKm,
+      from: `${fromPoint.district}, ${fromPoint.province}`,
+      to: `${toPoint.district}, ${toPoint.province}`
+    });
+    setGpsOdometerKm(0);
+    setGpsAccruedFuelCost(0);
+    setGpsAccruedTollCost(0);
+    gpsCrossedTollIdsRef.current = new Set();
     setIsNavigating(true);
     setCurrentKm(0);
     liveSpeedRef.current = 0;
@@ -1290,32 +1503,26 @@ export default function App() {
   };
 
   const stopNavigation = () => {
-    const driven = Number(telemetry.currentKm) || 0;
-    const actualCash = Number(telemetry.liveCashTotal) || 0;
-    const plannedTotal =
-      navSourceMode === 'alternatif'
-        ? Number(activeSmartAlternative?.totalCost) || 0
-        : Number(activeOption?.totalCost) || 0;
+    const driven = Number(effectiveDrivenKm) || 0;
+    const actualCash = Number(effectiveLiveCashTotal) || 0;
+    const plannedTotal = Number(lockedPlannedCost) || 0;
+    const plannedKm = Number(tripPlannedEstimate?.distanceKm) || itinerary.totalDistanceKm;
 
     setIsNavigating(false);
     setIsSimulating(false);
     stopRealGpsTracking();
     setSidebarOpen(true);
 
-    if (driven >= 0.5) {
+    if (driven >= 0.3) {
       setTripSummaryModal({
-        from: `${fromPoint.district}, ${fromPoint.province}`,
-        to: `${toPoint.district}, ${toPoint.province}`,
+        from: tripPlannedEstimate?.from || `${fromPoint.district}, ${fromPoint.province}`,
+        to: tripPlannedEstimate?.to || `${toPoint.district}, ${toPoint.province}`,
         drivenKm: Number(driven.toFixed(1)),
-        plannedKm: itinerary.totalDistanceKm,
+        plannedKm: Number(plannedKm.toFixed(1)),
         actualCost: Math.round(actualCash),
         plannedCost: Math.round(plannedTotal),
-        fuelCost: Math.round(Number(telemetry.liveFuelOrMeterCost) || 0),
-        tollCost: Math.round(
-          (Number(telemetry.liveTollAndFerryCost) || 0) +
-            (Number(telemetry.liveTicketCost) || 0) +
-            (Number(telemetry.liveParkingCost) || 0)
-        )
+        fuelCost: Math.round(Number(effectiveLiveFuelCost) || 0),
+        tollCost: Math.round(Number(effectiveLiveTollAndOtherCost) || 0)
       });
     }
   };
@@ -1555,6 +1762,8 @@ export default function App() {
         pickMode={pickMode}
         autoFollow={autoFollow}
         isRealGpsTracking={isRealGpsTracking}
+        displayLiveCashTotal={effectiveLiveCashTotal}
+        displayDrivenKm={effectiveDrivenKm}
         liveGpsPos={liveGpsPos}
         onCancelPickMode={() => setPickMode(null)}
         onPickCoordOnMap={handleMapPointUpdate}
@@ -1566,7 +1775,7 @@ export default function App() {
       {/* BİLDİRİM TOAST */}
       {toastMsg && (
         <div
-          className={`fixed top-20 right-4 z-[1300] max-w-sm px-4 py-2.5 rounded-2xl border shadow-2xl text-xs font-bold flex items-center gap-2 backdrop-blur-md ${
+          className={`fixed ${isNavigating ? 'top-28' : 'top-20'} right-3 z-[1300] max-w-sm px-4 py-2.5 rounded-2xl border shadow-2xl text-xs font-bold flex items-center gap-2 backdrop-blur-md ${
             toastMsg.type === 'ok'
               ? 'bg-slate-950/95 border-emerald-500/50 text-emerald-300'
               : toastMsg.type === 'warn'
@@ -1591,7 +1800,7 @@ export default function App() {
       )}
 
       {/* SOL PANEL KAPALIYKEN AÇMA DÜĞMESİ */}
-      {!sidebarOpen && (
+      {!sidebarOpen && !isNavigating && (
         <button
           type="button"
           onClick={() => setSidebarOpen(true)}
@@ -2486,281 +2695,66 @@ export default function App() {
         </aside>
       )}
 
-      {/* 3. CANLI NAVİGASYON ÜST ADIM ADIM YÖNLENDİRME BANDI */}
+      {/* 3 & 4. YENİ PRO COCKPIT CANLI NAVİGASYON HUD (MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR + HIZ LİMİTİ + ODOMETRE TAKSİMETRE) */}
       {isNavigating && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-32px)] max-w-xl">
-          <div className="rounded-2xl bg-slate-950/95 border border-emerald-500/40 text-white shadow-2xl p-3.5 flex items-center gap-3 backdrop-blur-xl">
-            <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-emerald-600/30">
-              <NavStepIcon step={bannerStep} className="w-7 h-7" />
-            </div>
-
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
-                {isRealGpsTracking && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/40 text-sky-300 shrink-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
-                    GPS
-                  </span>
-                )}
-                <span className="shrink-0">
-                  {telemetry.nextStep && Number.isFinite(telemetry.distanceToNextEventKm)
-                    ? `${formatDistTr(telemetry.distanceToNextEventKm)} sonra`
-                    : 'Hedefe Ulaştınız'}
-                </span>
-                <span>•</span>
-                <span className="truncate">
-                  {bannerStep?.roadOrLine ||
-                    (navSourceMode === 'alternatif'
-                      ? activeSmartAlternative?.title || 'Alternatif Rota'
-                      : selectedRouteAlt?.label || activeOption?.shortLabel)}
-                </span>
-              </div>
-              <div className="text-sm font-black truncate mt-0.5">
-                {bannerStep?.title || 'Yola Çıkın'}
-              </div>
-              <div className="text-[11px] text-slate-300 truncate">
-                {bannerStep?.instruction || bannerStep?.roadOrLine || ''}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setVoiceEnabled((v) => !v)}
-                title={voiceEnabled ? 'Sesi Kapat' : 'Türkçe Sesli Tarif'}
-                className={`p-2 rounded-xl border transition ${
-                  voiceEnabled
-                    ? 'bg-emerald-600 border-emerald-500 text-white'
-                    : 'bg-slate-900 border-slate-700 text-slate-300'
-                }`}
-              >
-                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={stopNavigation}
-                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black"
-              >
-                Bitir
-              </button>
-            </div>
-          </div>
-
-          {checkpointToast && (
-            <div className="mt-2 mx-auto w-fit px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-xl flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4" />
-              <span>{checkpointToast.title}</span>
-              <span>+{(Number(checkpointToast.amount) || 0).toLocaleString('tr-TR')} ₺</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 4. CANLI NAVİGASYON ALT TAKSİMETRE HUD'U (GERÇEK GPS'TE KOMPAKT & SADE, SİMÜLASYONDA TAM KONTROL) */}
-      {isNavigating && (
-        <div className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-[950] w-[calc(100vw-24px)] max-w-2xl">
-          <div
-            className={`bg-slate-950/95 border border-slate-800 text-white shadow-2xl backdrop-blur-xl ${
-              isRealGpsTracking ? 'rounded-2xl px-3.5 py-2.5 space-y-2' : 'rounded-3xl p-4 space-y-3'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 flex flex-wrap items-center gap-1.5">
-                  <span>Gerçekleşen Maliyet</span>
-                  <span className="text-slate-400 font-bold">
-                    · Tahmin:{' '}
-                    {(navSourceMode === 'alternatif'
-                      ? activeSmartAlternative?.totalCost || 0
-                      : activeOption?.totalCost || 0
-                    ).toLocaleString('tr-TR')}{' '}
-                    ₺
-                  </span>
-                  {isRealGpsTracking && (
-                    <button
-                      type="button"
-                      onClick={toggleRealGpsTracking}
-                      title="Canlı GPS Takibini Durdur"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white normal-case tracking-normal transition"
-                    >
-                      <LocateFixed className="w-2.5 h-2.5" />
-                      GPS Aktif
-                    </button>
-                  )}
-                </div>
-                <div
-                  className={`${
-                    isRealGpsTracking ? 'text-2xl sm:text-3xl' : 'text-3xl'
-                  } font-black tabular-nums text-emerald-400 leading-tight`}
-                >
-                  {(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                  })}{' '}
-                  ₺
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2 sm:gap-2.5 text-right shrink-0">
-                <div>
-                  <div className="text-[10px] text-slate-400 font-bold">Hız</div>
-                  <div className="text-sm font-black tabular-nums text-white">
-                    {liveSpeedKmh} <span className="text-[9px] font-normal">km/s</span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400 font-bold">Gidilen</div>
-                  <div className="text-sm font-black tabular-nums text-orange-400">
-                    {formatDistTr(Number(telemetry.currentKm) || 0)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400 font-bold">Kalan</div>
-                  <div className="text-sm font-black tabular-nums">
-                    {formatDistTr(Number(telemetry.remainingKm) || 0)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400 font-bold">Süre</div>
-                  <div className="text-sm font-black tabular-nums text-sky-400">
-                    {formatDurationTr(Number(telemetry.remainingMin) || 0)}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {isRealGpsTracking ? (
-              /* Gerçek GPS modunda yalnızca ince Yol Çizelge Doğrusu — altındaki simülasyon kontrolleri gizli! */
-              <div
-                className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden"
-                role="progressbar"
-                aria-label="Yol Çizelge Doğrusu"
-                aria-valuenow={Math.round(Number(telemetry.progressPct) || 0)}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400 transition-all duration-300"
-                  style={{ width: `${Math.min(100, Math.max(0, Number(telemetry.progressPct) || 0))}%` }}
-                />
-              </div>
-            ) : (
-              <>
-                <input
-                  type="range"
-                  min="0"
-                  max={Math.max(0.1, itinerary.totalDistanceKm)}
-                  step="0.1"
-                  value={currentKm}
-                  onChange={(e) => {
-                    const nextKm = Number(e.target.value);
-                    setCurrentKm(nextKm);
-                    if (!isRealGpsTracking) {
-                      const dyn = computeDynamicSegmentSpeed({
-                        currentKm: nextKm,
-                        itinerary,
-                        vehicleType: activeVehicle.vehicleType,
-                        cargoTons: activeVehicle.cargoTons || 0,
-                        trafficLevel,
-                        isTollFree: Boolean(selectedRouteAlt?.isTollFree),
-                        prevSpeedKmh: null,
-                        tickPhase: simTickRef.current
-                      });
-                      liveSpeedRef.current = dyn.speedKmh;
-                      setLiveSpeedKmh(dyn.speedKmh);
-                    }
-                  }}
-                  className="w-full accent-orange-500 h-1.5"
-                />
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
-                      Yakıt:{' '}
-                      <b className="text-emerald-400">
-                        {Math.round(Number(telemetry.liveFuelOrMeterCost) || 0).toLocaleString('tr-TR')} ₺
-                      </b>
-                    </span>
-                    <span className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 tabular-nums">
-                      Gişe/Bilet:{' '}
-                      <b className="text-amber-400">
-                        {Math.round(
-                          (Number(telemetry.liveTollAndFerryCost) || 0) +
-                            (Number(telemetry.liveTicketCost) || 0) +
-                            (Number(telemetry.liveParkingCost) || 0)
-                        ).toLocaleString('tr-TR')}{' '}
-                        ₺
-                      </b>
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopRealGpsTracking();
-                        setIsSimulating((s) => !s);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
-                        isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
-                      }`}
-                    >
-                      {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      {isSimulating ? 'Duraklat' : 'Sür'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={toggleRealGpsTracking}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border ${
-                        isRealGpsTracking
-                          ? 'bg-sky-600 border-sky-400 text-white'
-                          : 'bg-slate-900 border-slate-700 text-sky-400'
-                      }`}
-                    >
-                      <LocateFixed className="w-3.5 h-3.5" />
-                      {isRealGpsTracking ? 'GPS Aktif' : 'Gerçek GPS'}
-                    </button>
-
-                    <select
-                      value={simSpeed}
-                      onChange={(e) => setSimSpeed(Number(e.target.value))}
-                      aria-label="Simülasyon Hızı"
-                      className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
-                    >
-                      <option value={1}>1x</option>
-                      <option value={10}>10x</option>
-                      <option value={30}>30x</option>
-                      <option value={80}>80x</option>
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCurrentKm(0);
-                        setIsSimulating(false);
-                      }}
-                      title="Sıfırla"
-                      className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowAnimModal(true)}
-                      title="Animasyon / GIF"
-                      className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
-                    >
-                      <Film className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
+        <LiveNavigationHud
+          bannerStep={bannerStep}
+          nextAfterNextStep={nextAfterNextStep}
+          distanceToNextEventKm={telemetry.distanceToNextEventKm}
+          roadHud={roadHud}
+          liveSpeedKmh={liveSpeedKmh}
+          liveCashTotal={effectiveLiveCashTotal}
+          liveFuelCost={effectiveLiveFuelCost}
+          liveTollAndOtherCost={effectiveLiveTollAndOtherCost}
+          plannedEstimateCost={lockedPlannedCost}
+          effectiveDrivenKm={effectiveDrivenKm}
+          remainingKm={telemetry.remainingKm}
+          remainingMin={telemetry.remainingMin}
+          progressPct={effectiveProgressPct}
+          currentKm={currentKm}
+          totalDistanceKm={itinerary.totalDistanceKm}
+          isRealGpsTracking={isRealGpsTracking}
+          isSimulating={isSimulating}
+          simSpeed={simSpeed}
+          voiceEnabled={voiceEnabled}
+          checkpointToast={checkpointToast}
+          formatDistTr={formatDistTr}
+          formatDurationTr={formatDurationTr}
+          onToggleVoice={() => setVoiceEnabled((v) => !v)}
+          onStopNavigation={stopNavigation}
+          onToggleRealGps={toggleRealGpsTracking}
+          onToggleSimulate={() => {
+            stopRealGpsTracking();
+            setIsSimulating((s) => !s);
+          }}
+          onChangeSimSpeed={(val) => setSimSpeed(val)}
+          onScrubKm={(nextKm) => {
+            setCurrentKm(nextKm);
+            if (!isRealGpsTracking) {
+              const dyn = computeDynamicSegmentSpeed({
+                currentKm: nextKm,
+                itinerary,
+                vehicleType: activeVehicle.vehicleType,
+                cargoTons: activeVehicle.cargoTons || 0,
+                trafficLevel,
+                isTollFree: Boolean(selectedRouteAlt?.isTollFree),
+                prevSpeedKmh: null,
+                tickPhase: simTickRef.current
+              });
+              liveSpeedRef.current = dyn.speedKmh;
+              setLiveSpeedKmh(dyn.speedKmh);
+            }
+          }}
+          onResetSim={() => {
+            setCurrentKm(0);
+            setGpsOdometerKm(0);
+            setGpsAccruedFuelCost(0);
+            setGpsAccruedTollCost(0);
+            gpsCrossedTollIdsRef.current = new Set();
+            setIsSimulating(false);
+          }}
+          onOpenAnimModal={() => setShowAnimModal(true)}
+        />
       )}
 
       {/* 5. YOLCULUK SONU ÖZETİ (TAHMİNİ vs GERÇEKLEŞEN → DRIVVO DEFTERİNE KAYDET) */}

@@ -43,6 +43,8 @@ export default function NavMapCanvas({
   pickMode = null, // 'from' | 'to' | null
   autoFollow = true,
   isRealGpsTracking = false,
+  displayLiveCashTotal = null,
+  displayDrivenKm = null,
   liveGpsPos = null, // { lat, lng, accuracy, heading, speedKmh }
   onCancelPickMode,
   onPickCoordOnMap,
@@ -416,27 +418,32 @@ export default function NavMapCanvas({
 
     if (!isNavigating || !telemetry) return;
 
-    // Kalan rota (net parlak mavi yol şeridi)
+    // Kalan rota (Şablon: parlayan neon zümrüt yeşili karayolu şeridi!)
     if (Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2) {
       L.polyline(telemetry.remainingPolyline, {
-        color: '#0f172a',
-        weight: 9,
-        opacity: 0.45
+        color: '#22c55e',
+        weight: 14,
+        opacity: 0.24
       }).addTo(lGroup);
       L.polyline(telemetry.remainingPolyline, {
-        color: '#0284c7',
-        weight: 6,
-        opacity: 0.92
+        color: '#064e3b',
+        weight: 9,
+        opacity: 0.65
+      }).addTo(lGroup);
+      L.polyline(telemetry.remainingPolyline, {
+        color: '#4ade80',
+        weight: 5.5,
+        opacity: 0.98
       }).addTo(lGroup);
     }
 
-    // Kat edilen parlak turuncu rota izi
+    // Kat edilen rota izi (sıcak kehribar izi)
     const passed = telemetry.passedPolyline || telemetry.traveledPolyline;
     if (Array.isArray(passed) && passed.length >= 2) {
       L.polyline(passed, {
-        color: '#f97316',
-        weight: 7,
-        opacity: 0.98
+        color: '#f59e0b',
+        weight: 6.5,
+        opacity: 0.92
       }).addTo(lGroup);
     }
 
@@ -480,38 +487,43 @@ export default function NavMapCanvas({
       setSmoothHeadingDeg(nextSmoothHeading);
     }
 
-    const emoji =
-      activeModeId === 'intercity_flight'
-        ? '✈️'
-        : activeModeId === 'car_ferry' || activeModeId === 'sea_bus'
-        ? '⛴️'
-        : activeModeId === 'intercity_train'
-        ? '🚆'
-        : activeModeId === 'public_transit' || vehicleType === 'bus'
-        ? '🚌'
-        : vehicleType === 'truck'
-        ? '🚛'
-        : vehicleType === 'moto'
-        ? '🏍️'
-        : '🚗';
+    const shownCash =
+      displayLiveCashTotal !== null && Number.isFinite(Number(displayLiveCashTotal))
+        ? Number(displayLiveCashTotal)
+        : Number(telemetry.liveCashTotal) || 0;
+    const shownKm =
+      displayDrivenKm !== null && Number.isFinite(Number(displayDrivenKm))
+        ? Number(displayDrivenKm)
+        : Number(telemetry.currentKm) || 0;
 
-    const liveCostStr = `${Math.round(Number(telemetry.liveCashTotal) || 0).toLocaleString('tr-TR')} ₺`;
-    const liveKmStr = `${(Number(telemetry.currentKm) || 0).toFixed(1).replace('.', ',')} km`;
+    const liveCostStr = `${Math.round(shownCash).toLocaleString('tr-TR')} ₺`;
+    const liveKmStr = `${shownKm.toFixed(1).replace('.', ',')} km`;
 
-    // 3D Takip modunda harita araç yönüne (-heading) döndüğü için işaretçiyi (+heading) karşı-döndür:
-    // Böylece Google Maps'teki gibi mavi navigasyon oku hep YUKARI bakar ve maliyet balonu yatay kalır!
+    // Şablon: Parlayan altın sarısı 3D navigasyon oku + yanında cam maliyet·km etiketi!
+    // 3D Takip modunda harita (-heading) döndüğü için işaretçi (+heading) karşı-döndürülür.
+    const goldenArrowSvg = `
+      <svg width="42" height="42" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 6px 14px rgba(245,158,11,0.65));">
+        <defs>
+          <linearGradient id="ypGoldArrow" x1="24" y1="4" x2="24" y2="42" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#fde047"/>
+            <stop offset="55%" stop-color="#f59e0b"/>
+            <stop offset="100%" stop-color="#d97706"/>
+          </linearGradient>
+        </defs>
+        <path d="M24 4L40 40L24 33L8 40L24 4Z" fill="url(#ypGoldArrow)" stroke="#fef9c3" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+    `;
+
     const vehicleIcon = isChase3d
       ? L.divIcon({
           className: 'yp-live-vehicle',
           html: `
             <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-62%) rotate(${Math.round(nextSmoothHeading)}deg);pointer-events:none;">
-              <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.9);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.55);margin-bottom:6px;font-variant-numeric:tabular-nums;">
+              <div style="background:rgba(12,25,44,0.92);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:6px;font-variant-numeric:tabular-nums;">
                 ${liveCostStr} · ${liveKmStr}
               </div>
-              <div style="width:46px;height:46px;border-radius:9999px;background:rgba(255,255,255,0.95);border:3px solid #2563eb;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 22px rgba(37,99,235,0.55);">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="#2563eb" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 2L4.5 20.29L5.21 21L12 18L18.79 21L19.5 20.29L12 2Z" />
-                </svg>
+              <div style="width:52px;height:52px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;">
+                ${goldenArrowSvg}
               </div>
             </div>
           `,
@@ -521,17 +533,12 @@ export default function NavMapCanvas({
       : L.divIcon({
           className: 'yp-live-vehicle',
           html: `
-            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-72%);pointer-events:none;">
-              <div style="background:#0f172a;color:#34d399;border:1.5px solid rgba(52,211,153,0.85);border-radius:9999px;padding:2px 10px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.5);margin-bottom:5px;font-variant-numeric:tabular-nums;">
+            <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-68%);pointer-events:none;">
+              <div style="background:rgba(12,25,44,0.92);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:4px;font-variant-numeric:tabular-nums;">
                 ${liveCostStr} · ${liveKmStr}
               </div>
-              <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
-                <div style="position:absolute;inset:-4px;transform:rotate(${Math.round(headingDeg)}deg);display:flex;justify-content:center;">
-                  <div style="width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:11px solid #f97316;filter:drop-shadow(0 1px 3px rgba(0,0,0,0.6));"></div>
-                </div>
-                <div style="width:36px;height:36px;border-radius:9999px;background:#0f172a;border:3px solid #f97316;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 6px 18px rgba(249,115,22,0.55);">
-                  ${emoji}
-                </div>
+              <div style="width:50px;height:50px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;transform:rotate(${Math.round(headingDeg)}deg);">
+                ${goldenArrowSvg}
               </div>
             </div>
           `,
@@ -554,7 +561,19 @@ export default function NavMapCanvas({
         map.panTo([curLat, curLng], { animate: true, duration: 0.35 });
       }
     }
-  }, [leafletReady, isNavigating, isRealGpsTracking, telemetry, activeModeId, vehicleType, autoFollow, liveGpsPos, cameraMode]);
+  }, [
+    leafletReady,
+    isNavigating,
+    isRealGpsTracking,
+    displayLiveCashTotal,
+    displayDrivenKm,
+    telemetry,
+    activeModeId,
+    vehicleType,
+    autoFollow,
+    liveGpsPos,
+    cameraMode
+  ]);
 
   // Navigasyon bitince 3D takip modunu sıfırla ve harita boyutunu yenile
   useEffect(() => {
@@ -688,13 +707,13 @@ export default function NavMapCanvas({
         </div>
       )}
 
-      {/* Sağ Alt Harita Kontrol Düğmeleri (3D Takip / Katman / Konumum / Rotayı Sığdır / Kamerayı Kilitle) */}
+      {/* Sağ Alt Harita Kontrol Düğmeleri (Şablon: Cam 3D / Katman / Konum + Sığdır & Kilitle) */}
       <div
         className={`fixed right-3 ${
           isNavigating
             ? isRealGpsTracking
               ? 'bottom-32 sm:bottom-28 z-[960]'
-              : 'bottom-64 sm:bottom-48 z-[960]'
+              : 'bottom-44 sm:bottom-40 z-[960]'
             : 'bottom-24 sm:bottom-28 z-[800]'
         } flex flex-col items-end gap-2`}
       >
@@ -707,21 +726,21 @@ export default function NavMapCanvas({
                 ? 'Kuşbakışı (Kuzey Yukarı) Görünüme Geç'
                 : 'Aracı Arkadan Takip Et (Google Maps 3D Sürüş Görünümü)'
             }
-            className={`px-2.5 h-10 rounded-xl border shadow-xl flex items-center justify-center gap-1.5 text-[10px] font-black transition ${
+            className={`w-12 py-1.5 rounded-2xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold transition ${
               isChase3d
-                ? 'bg-sky-600 border-sky-400 text-white ring-2 ring-sky-400/50'
-                : 'bg-slate-900/95 border-slate-700 text-slate-100 hover:bg-slate-800'
+                ? 'bg-sky-600/90 border-sky-300/70 text-white ring-2 ring-sky-400/40'
+                : 'bg-[#0e1d35]/90 border-white/15 text-slate-100 hover:bg-[#162a4b]'
             }`}
           >
             {isChase3d ? (
               <>
                 <Compass className="w-4 h-4 text-white" />
-                <span>3D Takip</span>
+                <span>3D</span>
               </>
             ) : (
               <>
-                <Navigation2 className="w-4 h-4 text-sky-400" />
-                <span>Takip</span>
+                <Navigation2 className="w-4 h-4 text-sky-300" />
+                <span>3D</span>
               </>
             )}
           </button>
@@ -731,9 +750,9 @@ export default function NavMapCanvas({
           type="button"
           onClick={onCycleMapStyle}
           title={`Harita Katmanı: ${mapStyleLabel} (Değiştirmek için tıkla)`}
-          className="px-2.5 h-10 rounded-xl border border-slate-700 bg-slate-900/95 text-slate-100 hover:bg-slate-800 shadow-lg flex items-center justify-center gap-1 text-[10px] font-black transition"
+          className="w-12 py-1.5 rounded-2xl border border-white/15 bg-[#0e1d35]/90 text-slate-100 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition"
         >
-          <Layers className="w-4 h-4 text-sky-400" />
+          <Layers className="w-4 h-4 text-sky-300" />
           <span>{mapStyleLabel}</span>
         </button>
 
@@ -741,16 +760,20 @@ export default function NavMapCanvas({
           type="button"
           onClick={onLocateUser}
           title="Konumumu Bul (GPS)"
-          className="w-10 h-10 self-end rounded-xl border border-slate-700 bg-slate-900/95 text-emerald-400 hover:bg-slate-800 shadow-lg flex items-center justify-center transition"
+          className="relative w-12 py-1.5 rounded-2xl border border-white/15 bg-[#0e1d35]/90 text-emerald-400 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition"
         >
-          <LocateFixed className="w-5 h-5" />
+          {(isRealGpsTracking || liveGpsPos) && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-[#0e1d35]" />
+          )}
+          <LocateFixed className="w-4 h-4" />
+          <span className="text-slate-200">Konum</span>
         </button>
 
         <button
           type="button"
           onClick={handleFitRoute}
           title="Rotayı Ekrana Sığdır"
-          className="w-10 h-10 self-end rounded-xl border border-slate-700 bg-slate-900/95 text-slate-200 hover:bg-slate-800 shadow-lg flex items-center justify-center transition"
+          className="w-10 h-10 self-end rounded-xl border border-white/15 bg-[#0e1d35]/90 text-slate-200 hover:bg-[#162a4b] shadow-lg backdrop-blur-xl flex items-center justify-center transition"
         >
           <Maximize2 className="w-4 h-4" />
         </button>
@@ -760,10 +783,10 @@ export default function NavMapCanvas({
             type="button"
             onClick={onToggleAutoFollow}
             title={autoFollow ? 'Kamera Aracı Takip Ediyor' : 'Kamerayı Araca Kilitle'}
-            className={`w-10 h-10 self-end rounded-xl border shadow-lg flex items-center justify-center transition ${
+            className={`w-10 h-10 self-end rounded-xl border shadow-lg backdrop-blur-xl flex items-center justify-center transition ${
               autoFollow
-                ? 'bg-orange-500 border-orange-400 text-white'
-                : 'bg-slate-900/95 border-slate-700 text-slate-300'
+                ? 'bg-emerald-500/90 border-emerald-300 text-slate-950'
+                : 'bg-[#0e1d35]/90 border-white/15 text-slate-300'
             }`}
           >
             <Crosshair className="w-4 h-4" />

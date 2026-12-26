@@ -660,6 +660,14 @@ function parseOsrmRouteObject(route, fLat, fLng, idx = 0) {
       const roadOrLine = [st.ref, st.name].filter(Boolean).join(' · ') || 'Karayolu';
       const isHighway = Boolean(st.ref && /^O-\d|TEM|E\d{2}/i.test(st.ref));
 
+      const firstInter = Array.isArray(st.intersections) ? st.intersections[0] : null;
+      const lanes = Array.isArray(firstInter?.lanes)
+        ? firstInter.lanes.map((l) => ({
+            valid: Boolean(l.valid),
+            indications: Array.isArray(l.indications) ? l.indications : ['straight']
+          }))
+        : null;
+
       rawSteps.push({
         id: `osrm_${idx}_${rawSteps.length}`,
         atKm: Number((cumDistM / 1000).toFixed(2)),
@@ -678,6 +686,9 @@ function parseOsrmRouteObject(route, fLat, fLng, idx = 0) {
         title: tr.title,
         instruction: tr.instruction,
         roadOrLine,
+        ref: st.ref || '',
+        destinations: st.destinations || '',
+        lanes,
         lat: Number(loc[1].toFixed(6)),
         lng: Number(loc[0].toFixed(6)),
         checkpointCost: 0
