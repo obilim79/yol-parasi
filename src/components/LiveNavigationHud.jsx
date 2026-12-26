@@ -60,8 +60,10 @@ function ManeuverArrowIcon({ step, className = 'w-7 h-7' }) {
   return <ArrowUp className={className} />;
 }
 
-function LaneArrowSvg({ dir = 'straight', active = true }) {
-  const cls = `w-4 h-4 ${active ? 'text-white' : 'text-white/40'}`;
+function LaneArrowSvg({ dir = 'straight', active = true, dark = false }) {
+  const cls = dark
+    ? `w-4 h-4 ${active ? 'text-slate-950' : 'text-slate-400'}`
+    : `w-4 h-4 ${active ? 'text-white' : 'text-white/40'}`;
   if (dir === 'left' || dir === 'slight_left') {
     return (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" className={cls}>
@@ -290,21 +292,31 @@ export default function LiveNavigationHud({
       ? formatDistTr(distanceToNextEventKm)
       : '0 m';
 
-  const leftArrowDir = gantry?.leftModifier?.includes('right')
-    ? 'right'
-    : gantry?.leftModifier?.includes('left')
-    ? 'left'
-    : 'straight';
+  const gantryTheme = gantry?.theme || 'state';
+  const gantryIsUrban = gantryTheme === 'urban';
+  const gantryPlateClass =
+    gantryTheme === 'motorway'
+      ? 'bg-[#0d6e47] border-white/90 text-white'
+      : gantryTheme === 'state'
+      ? 'bg-[#13529c] border-white/90 text-white'
+      : 'bg-slate-50 border-slate-900 text-slate-950';
+  const gantryRefClass =
+    gantryTheme === 'motorway'
+      ? 'bg-[#095335] border-white/90 text-white'
+      : 'bg-[#0d3b75] border-white/90 text-white';
 
   return (
     <>
-      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR | SAĞ HIZ & HIZ LİMİTİ */}
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA + YAKLAŞINCA AÇILAN YÖN TABELASI | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ */}
       <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
         <div className="flex items-start justify-between gap-2 sm:gap-3">
-          {/* SOL BLOK: Manevra + Sonra + Yeşil Otoyol/Şerit Tabelası + Trafik Levhaları */}
-          <div className="pointer-events-auto flex flex-col gap-1.5 min-w-0 max-w-[65%] sm:max-w-[395px]">
+          {/* SOL BLOK: Geniş esnek alan (Hız 100+ olsa bile ASLA daralmaz!) */}
+          <div className="pointer-events-auto flex flex-col gap-1.5 flex-1 min-w-0 max-w-[420px]">
             {/* 1A. Birincil Manevra Kartı */}
-            <div className="rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden">
+            <div
+              data-testid="live-maneuver-card"
+              className="rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden"
+            >
               <div className="px-3 py-2 flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/35 text-white flex items-center justify-center shrink-0">
                   <ManeuverArrowIcon step={bannerStep} className="w-6 h-6" />
@@ -356,59 +368,61 @@ export default function LiveNavigationHud({
               </div>
             </div>
 
-            {/* 1B. Türkiye Yeşil Üst Yön & Şerit Tabelası (Gantry) */}
+            {/* 1B. Yaklaştıkça Açılan, Geçince Kapanan Dinamik Türkiye Üst Yön & Şerit Tabelası
+                (Otoyol: YEŞİL · Devlet Yolu/Bulvar: MAVİ · Şehir İçi Cadde/Sokak: BEYAZ) */}
             {gantry && (
-              <div className="rounded-xl bg-[#0b1629]/90 border border-white/15 p-1.5 flex items-stretch gap-1.5 shadow-xl backdrop-blur-lg">
-                {/* Sol mini şerit ayrım kutusu */}
-                <div className="w-8 rounded-lg bg-[#162338] border border-white/10 flex items-center justify-center shrink-0">
-                  <svg viewBox="0 0 24 28" className="w-5 h-6" fill="none">
-                    <path d="M14 25 V5 M10.5 8.5 L14 5 L17.5 8.5" stroke="rgba(255,255,255,0.35)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                    {leftArrowDir === 'right' ? (
-                      <path d="M14 25 V16 C14 13 16 11 20 9 M16.5 7.5 L20.5 8.5 L19 12.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-                    ) : leftArrowDir === 'left' ? (
-                      <path d="M14 25 V16 C14 13 12 11 6 9 M9.5 7.5 L5.5 8.5 L7 12.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-                    ) : (
-                      <path d="M14 25 V5 M10.5 8.5 L14 5 L17.5 8.5" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-                    )}
-                  </svg>
-                </div>
-
-                {/* Sol Yeşil Mahalle/Cadde Tabelası */}
-                <div className="rounded-lg bg-[#0d6e47] border border-white/80 px-2 py-1 text-white flex flex-col justify-between min-w-[74px] max-w-[116px] shrink-0">
-                  <div className="min-w-0">
-                    <div className="text-[9px] font-black tracking-wide truncate leading-tight">
-                      {gantry.leftHeader}
-                    </div>
-                    <div className="text-[9px] font-semibold text-emerald-100 truncate leading-tight">
-                      {gantry.leftSub}
-                    </div>
-                  </div>
-                  <div className="flex justify-center pt-0.5">
-                    <LaneArrowSvg dir={leftArrowDir} active />
-                  </div>
-                </div>
-
-                {/* Sağ Yeşil Ana Yol / D-200 / O-5 Şerit Tabelası */}
-                <div className="rounded-lg bg-[#0d6e47] border border-white/80 px-2 py-1 text-white flex flex-col justify-between flex-1 min-w-0">
-                  <div className="min-w-0">
-                    <div className="text-[9px] font-black tracking-wide truncate leading-tight">
-                      {gantry.rightHeader}
-                    </div>
-                    <div className="flex items-center gap-1 mt-0.5 min-w-0">
-                      {gantry.rightRef && (
-                        <span className="px-1 py-[1px] rounded bg-[#1557a8] border border-white/85 text-[8px] font-black leading-none shrink-0">
-                          {gantry.rightRef}
+              <div
+                data-testid="live-gantry-sign"
+                data-theme={gantry.theme}
+                className="rounded-xl bg-[#0b1629]/90 border border-white/15 p-1.5 shadow-xl backdrop-blur-lg"
+              >
+                <div
+                  className={`rounded-lg border px-2.5 py-1.5 flex flex-col gap-1 ${gantryPlateClass}`}
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {gantry.roadRef && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-black leading-none shrink-0 ${gantryRefClass}`}
+                        >
+                          {gantry.roadRef}
                         </span>
                       )}
-                      <span className="text-[9px] font-extrabold uppercase truncate leading-tight text-white">
-                        {gantry.rightSub}
+                      <span className="text-[11px] font-black uppercase tracking-wide truncate leading-tight">
+                        {gantry.primaryTitle}
                       </span>
                     </div>
+                    <span
+                      className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                        gantryIsUrban
+                          ? 'bg-slate-200 text-slate-700'
+                          : 'bg-black/25 text-white/90'
+                      }`}
+                    >
+                      {gantry.badgeLabel}
+                    </span>
                   </div>
-                  <div className="flex items-center justify-around pt-1 mt-0.5 divide-x divide-white/35">
+
+                  {gantry.secondaryLabel && (
+                    <div
+                      className={`text-[9px] font-bold truncate leading-tight ${
+                        gantryIsUrban ? 'text-slate-600' : 'text-white/80'
+                      }`}
+                    >
+                      {gantry.secondaryLabel}
+                    </div>
+                  )}
+
+                  <div
+                    className={`flex items-center justify-around pt-1 mt-0.5 border-t divide-x ${
+                      gantryIsUrban
+                        ? 'border-slate-300 divide-slate-300'
+                        : 'border-white/25 divide-white/30'
+                    }`}
+                  >
                     {(gantry.lanes || []).map((lane) => (
                       <div key={lane.id} className="flex-1 flex justify-center">
-                        <LaneArrowSvg dir={lane.dir} active={lane.active} />
+                        <LaneArrowSvg dir={lane.dir} active={lane.active} dark={gantryIsUrban} />
                       </div>
                     ))}
                   </div>
@@ -416,53 +430,52 @@ export default function LiveNavigationHud({
               </div>
             )}
 
-            {/* 1C. Canlı Trafik Levhaları Şeridi (OSM + Manevra) */}
+            {/* 1C. Yalnızca Doğrulanmış Gerçek Trafik Levhaları (OSM EDS/DUR/Işık/Kasis veya HGS Gişesi) */}
             {signs.length > 0 && (
-              <div className="flex items-center gap-1.5 pl-0.5">
+              <div data-testid="live-real-signs" className="flex items-center gap-1.5 pl-0.5">
                 {signs.map((sign) => (
                   <TurkishTrafficSign key={sign.kind} sign={sign} />
                 ))}
-                {roadHud?.speedLimitSource === 'osm' && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-slate-950/80 border border-white/15 text-[9px] font-extrabold text-sky-300 backdrop-blur-md">
-                    Canlı Levha · OSM
-                  </span>
-                )}
               </div>
             )}
           </div>
 
-          {/* SAĞ BLOK: Dijital Hız Göstergesi + Anlık Hız Limiti Levhası (Aşımda Kırmızı Alarm!) */}
-          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+          {/* SAĞ BLOK: Kompakt & Sabit Genişlikli Hız Göstergesi + Hız Sınırı (100+ hızda sol bandı DARALTMAZ!) */}
+          <div className="pointer-events-auto flex flex-col items-end shrink-0">
             <div
               data-testid="live-speed-hud"
               data-overspeed={isOverspeeding ? 'true' : 'false'}
-              className={`rounded-2xl px-3 sm:px-4 py-2 sm:py-2.5 flex items-center gap-2.5 sm:gap-3.5 backdrop-blur-xl transition-all duration-300 ${
+              className={`w-[114px] sm:w-[130px] rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between gap-1.5 backdrop-blur-xl transition-colors duration-300 ${
                 isOverspeeding
-                  ? 'bg-gradient-to-br from-[#2f101c]/95 to-[#151728]/95 border-2 border-rose-500/90 shadow-[0_0_28px_rgba(244,63,94,0.48)]'
-                  : 'bg-[#0e1e38]/95 border border-sky-300/25 shadow-[0_12px_32px_rgba(0,0,0,0.5)]'
+                  ? 'bg-gradient-to-br from-[#2f101c]/95 to-[#151728]/95 border-2 border-rose-500/90 shadow-[0_0_22px_rgba(244,63,94,0.48)]'
+                  : 'bg-[#0e1e38]/95 border border-sky-300/25 shadow-[0_10px_28px_rgba(0,0,0,0.5)]'
               }`}
             >
-              <div className="text-right leading-none">
+              <div className="flex-1 min-w-0 text-right leading-none">
                 <div
-                  className={`text-4xl sm:text-5xl font-black tabular-nums tracking-tight leading-none ${
+                  className={`text-2xl sm:text-3xl font-black tabular-nums tracking-tight leading-none ${
                     isOverspeeding
-                      ? 'text-rose-500 drop-shadow-[0_0_12px_rgba(244,63,94,0.65)]'
+                      ? 'text-rose-500 drop-shadow-[0_0_10px_rgba(244,63,94,0.65)]'
                       : 'text-white'
                   }`}
                 >
                   {speedVal}
                 </div>
-                <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 mt-0.5">
-                  km/s {isOverspeeding ? '· AŞIM!' : ''}
+                <div
+                  className={`text-[8px] font-extrabold uppercase tracking-wider mt-0.5 ${
+                    isOverspeeding ? 'text-rose-300' : 'text-slate-400'
+                  }`}
+                >
+                  km/s
                 </div>
               </div>
 
-              {/* Türkiye Hız Sınırı Levhası (Aşımda Kırmızı Nabız Halkalı!) */}
+              {/* Kompakt Türkiye Hız Sınırı Levhası (Aşımda Kırmızı Nabız Halkalı!) */}
               <div className="relative flex items-center justify-center shrink-0">
                 {isOverspeeding && (
                   <>
-                    <span className="absolute -inset-2 rounded-full border-2 border-rose-500/60 animate-ping" />
-                    <span className="absolute -inset-1.5 rounded-full border border-rose-400/70" />
+                    <span className="absolute -inset-1.5 rounded-full border-2 border-rose-500/60 animate-ping" />
+                    <span className="absolute -inset-1 rounded-full border border-rose-400/70" />
                   </>
                 )}
                 <div
@@ -471,7 +484,7 @@ export default function LiveNavigationHud({
                       ? 'OpenStreetMap canlı yol levhası'
                       : 'Türkiye Karayolları yasal limiti'
                   })`}
-                  className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white border-[5px] border-red-600 text-slate-950 font-black text-lg sm:text-xl tabular-nums flex items-center justify-center shadow-lg"
+                  className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white border-[4px] border-red-600 text-slate-950 font-black text-sm sm:text-base tabular-nums flex items-center justify-center shadow-md"
                 >
                   {speedLimitKmh}
                 </div>

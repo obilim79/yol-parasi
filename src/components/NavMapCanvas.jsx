@@ -713,7 +713,7 @@ export default function NavMapCanvas({
           isNavigating
             ? isRealGpsTracking
               ? 'bottom-32 sm:bottom-28 z-[960]'
-              : 'bottom-44 sm:bottom-40 z-[960]'
+              : 'bottom-56 sm:bottom-44 z-[960]'
             : 'bottom-24 sm:bottom-28 z-[800]'
         } flex flex-col items-end gap-2`}
       >

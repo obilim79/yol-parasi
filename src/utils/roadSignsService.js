@@ -232,10 +232,44 @@ function buildLaneArrows(step, osmWay) {
   ];
 }
 
+function classifyTurkishSignTheme(roadText = '', roadRef = '', osmHighway = '') {
+  const txt = `${roadRef} ${roadText}`.toLocaleLowerCase('tr-TR');
+  const hw = String(osmHighway || '').toLowerCase();
+  // 1. OTOYOL / OTOBAN -> YEŞİL (Türkiye Karayolları Standardı)
+  if (
+    hw.includes('motorway') ||
+    /\bo-\d{1,2}\b/i.test(txt) ||
+    /\btem\b/i.test(txt) ||
+    /\be-?\d{2,3}\b/i.test(txt) ||
+    txt.includes('otoyol') ||
+    txt.includes('otoban') ||
+    txt.includes('kuzey marmara')
+  ) {
+    return 'motorway'; // Yeşil
+  }
+  // 2. DEVLET YOLU / ŞEHİRLER ARASI / ÇEVRE YOLU / BULVAR -> MAVİ (Türkiye Karayolları Standardı)
+  if (
+    hw.includes('trunk') ||
+    hw.includes('primary') ||
+    hw.includes('secondary') ||
+    /\bd-?\d{3}\b/i.test(txt) ||
+    txt.includes('çevre yolu') ||
+    txt.includes('yolu') ||
+    txt.includes('bulvar') ||
+    txt.includes('kavşak') ||
+    txt.includes('kavşağı')
+  ) {
+    return 'state'; // Mavi
+  }
+  // 3. ŞEHİR İÇİ CADDE / SOKAK -> BEYAZ (Türkiye Karayolları Standardı)
+  return 'urban';
+}
+
 export function resolveLiveRoadHudContext({
   lat,
   lng,
   vehicleType = 'car',
+  currentStep = null,
   bannerStep,
   nextAfterNextStep,
   distanceToNextKm = 0,
@@ -263,49 +297,45 @@ export function resolveLiveRoadHudContext({
   let speedLimitSource = 'legal';
 
   if (closestWay?.maxspeed) {
-    // Kamyon/otobüs için yasal araç tavanını aşma
     const vehicleMax = (TR_VEHICLE_CAPS[vehicleType] || TR_VEHICLE_CAPS.car).motorway;
     speedLimitKmh = Math.min(closestWay.maxspeed, vehicleMax);
     speedLimitSource = 'osm';
   } else if (legalForWay) {
     speedLimitKmh = legalForWay;
     speedLimitSource = 'osm_class';
+  } else {
+    // OSM yokken şehir içi sokak/caddede 130 km/s gibi gerçek dışı limit gösterme
+    const curRoadTxt = `${currentStep?.roadOrLine || ''} ${bannerStep?.roadOrLine || ''}`.toLocaleLowerCase('tr-TR');
+    const isExplicitMotorway = /\bo-\d|\btem\b|otoyol|otoban/i.test(curRoadTxt);
+    const isStateDivided = /\bd-?\d{3}\b|çevre yolu|izmir yolu|ankara yolu|mudanya yolu|istanbul yolu/i.test(curRoadTxt);
+    if (!isExplicitMotorway && speedLimitKmh > 110) {
+      speedLimitKmh = isStateDivided ? 90 : 70;
+    }
+    if (!isExplicitMotorway && !isStateDivided && (curRoadTxt.includes('sokak') || curRoadTxt.includes('sk.'))) {
+      speedLimitKmh = Math.min(speedLimitKmh, 50);
+    }
   }
 
-  // 3. Yakındaki gerçek trafik levhaları (OSM düğümleri + yaklaşan manevra levhaları)
+  // 3. YALNIZCA GERÇEK TRAFİK LEVHALARI (Sahte / tahmini manevra levhası KESİNLİKLE yok!)
+  // Sadece doğrulanmış OpenStreetMap yol levhaları (EDS, DUR, Yol Ver, Trafik Işığı, Kasis, Yaya Geçidi, Demiryolu)
+  // ve gerçek HGS / köprü gişesi yaklaşımında gösterilir; yoksa boş kalır.
   const signs = [];
   const seenKinds = new Set();
-  const pushSign = (kind, label, source = 'maneuver', distM = null) => {
+  const pushSign = (kind, label, source, distM = null) => {
     if (seenKinds.has(kind) || signs.length >= 3) return;
     seenKinds.add(kind);
     signs.push({ kind, label, source, distM });
   };
 
-  // 3a. Öncelikli yaklaşan manevra uyarı & mecburi yön levhaları (Y-kavşak, sola/sağa mecburi, döner kavşak, gişe)
-  const mType = String(bannerStep?.maneuverType || '').toLowerCase();
-  const mod = String(bannerStep?.modifier || '').toLowerCase();
-  if (bannerStep?.kind === 'toll') {
-    pushSign('toll', 'HGS / Gişe', 'maneuver', Math.round(distanceToNextKm * 1000));
-  } else if (mType === 'fork' || mType === 'off ramp' || mType === 'on ramp' || mType === 'merge') {
-    pushSign('y_junction', 'Yol Ayrımı / Kavşak', 'maneuver', Math.round(distanceToNextKm * 1000));
-  } else if (mType === 'roundabout' || mType === 'rotary' || closestWay?.junction === 'roundabout') {
-    pushSign('roundabout', 'Döner Kavşak', 'maneuver', Math.round(distanceToNextKm * 1000));
+  if (bannerStep?.kind === 'toll' && Number.isFinite(distanceToNextKm) && distanceToNextKm <= 1.2) {
+    pushSign('toll', 'HGS / Gişe', 'toll', Math.round(distanceToNextKm * 1000));
   }
 
-  if (mod.includes('left')) {
-    pushSign('mandatory_left', 'Sola Mecburi Yön', 'maneuver', Math.round(distanceToNextKm * 1000));
-  } else if (mod.includes('right')) {
-    pushSign('mandatory_right', 'Sağa Mecburi Yön', 'maneuver', Math.round(distanceToNextKm * 1000));
-  } else if (mod.includes('uturn')) {
-    pushSign('uturn', 'U Dönüşü', 'maneuver', Math.round(distanceToNextKm * 1000));
-  }
-
-  // 3b. OpenStreetMap canlı yol düğümlerinden gerçek trafik levhaları (320m menzil)
   if (osmSnapshot?.signNodes?.length > 0 && Number.isFinite(lat) && Number.isFinite(lng)) {
     const priorityOrder = { eds: 1, stop: 2, yield: 3, rail: 4, traffic_light: 5, bump: 6, pedestrian: 7 };
     const nearby = osmSnapshot.signNodes
       .map((n) => ({ ...n, distM: Math.round(haversineMeters(lat, lng, n.lat, n.lng)) }))
-      .filter((n) => n.distM <= 320)
+      .filter((n) => n.distM <= 260)
       .sort((a, b) => (priorityOrder[a.kind] || 9) - (priorityOrder[b.kind] || 9) || a.distM - b.distM);
 
     for (const n of nearby) {
@@ -313,58 +343,91 @@ export function resolveLiveRoadHudContext({
     }
   }
 
-  // Eğer hiç levha eşleşmediyse en azından yolun doğal kavşak / ileri mecburi levhasını göster
-  if (signs.length === 0) {
-    pushSign('mandatory_straight', 'İleri Mecburi Yön', 'maneuver', null);
-  }
-
-  // 4. Türkiye Yeşil Üst Yön & Şerit Tabelası (Gantry) Verisi
+  // 4. YAKLAŞTIKÇA AÇILAN, GEÇİNCE KAPANAN DİNAMİK TÜRKİYE ÜST YÖN & ŞERİT TABELASI
+  const mType = String(bannerStep?.maneuverType || '').toLowerCase();
+  const mod = String(bannerStep?.modifier || '').toLowerCase();
   const roadRef =
     extractRoadRef(bannerStep?.ref) ||
     extractRoadRef(bannerStep?.roadOrLine) ||
     extractRoadRef(closestWay?.ref) ||
     '';
 
-  const rawRoadTitle =
+  const nextRoadTitle =
+    (bannerStep?.destinations && bannerStep.destinations.trim()) ||
     (bannerStep?.roadOrLine && bannerStep.roadOrLine !== 'Ana Yol' && bannerStep.roadOrLine !== 'Karayolu'
       ? bannerStep.roadOrLine
       : closestWay?.name) ||
     toPoint?.street ||
     toPoint?.neighborhood ||
-    'Ana Yol';
+    '';
 
-  const leftDistrict = (fromPoint?.neighborhood || fromPoint?.district || 'YEREL')
-    .split('/')[0]
-    .replace(/\s*Mah\.?$/i, '')
-    .trim()
-    .toLocaleUpperCase('tr-TR');
-  const leftRoad = (closestWay?.name || fromPoint?.street || rawRoadTitle).split('·').pop().trim();
+  const signTheme = classifyTurkishSignTheme(nextRoadTitle, roadRef, closestWay?.highway);
 
-  const rightHeader = (toPoint?.district || toPoint?.province || 'HEDEF').toLocaleUpperCase('tr-TR');
-  const rightDestination = (
-    bannerStep?.destinations ||
-    (rawRoadTitle !== leftRoad ? rawRoadTitle : `${toPoint?.neighborhood || ''} / ${toPoint?.province || ''}`)
-  )
-    .replace(/\s+/g, ' ')
-    .trim();
+  const isHighwayManeuver =
+    mType === 'fork' ||
+    mType === 'off ramp' ||
+    mType === 'on ramp' ||
+    mType === 'merge' ||
+    bannerStep?.kind === 'toll';
+  const isTurnManeuver =
+    mType === 'turn' ||
+    mType === 'roundabout' ||
+    mType === 'rotary' ||
+    mType === 'end of road' ||
+    (mod && mod !== 'straight');
 
-  const laneArrows = buildLaneArrows(bannerStep, closestWay);
+  const isActionable =
+    Boolean(bannerStep) &&
+    bannerStep.kind !== 'depart' &&
+    bannerStep.kind !== 'arrive' &&
+    (isHighwayManeuver || isTurnManeuver);
+
+  // Yaklaşma eşiği: otoyol/devlet yolu kavşak/çıkışta <= 700 m, şehir içi dönüşte <= 350 m!
+  // Geçildikten sonra mesafe bir sonraki uzak adıma sıçrayınca tabela otomatik KAPANIR!
+  const showThresholdKm =
+    signTheme === 'motorway' || isHighwayManeuver ? 0.7 : signTheme === 'state' ? 0.5 : 0.35;
+
+  const shouldShowGantry =
+    isActionable &&
+    Boolean(nextRoadTitle) &&
+    Number.isFinite(distanceToNextKm) &&
+    distanceToNextKm > 0.01 &&
+    distanceToNextKm <= showThresholdKm;
+
+  const currentRoadClean =
+    (currentStep?.roadOrLine && currentStep.roadOrLine !== 'Ana Yol' && currentStep.roadOrLine !== 'Karayolu'
+      ? currentStep.roadOrLine
+      : closestWay?.name) || '';
+
+  const themeBadgeLabel =
+    signTheme === 'motorway'
+      ? 'OTOYOL'
+      : signTheme === 'state'
+      ? 'DEVLET YOLU'
+      : (toPoint?.district || 'ŞEHİR İÇİ').toLocaleUpperCase('tr-TR');
+
+  const gantry = shouldShowGantry
+    ? {
+        theme: signTheme, // 'motorway' (yeşil) | 'state' (mavi) | 'urban' (beyaz)
+        badgeLabel: themeBadgeLabel,
+        roadRef,
+        primaryTitle: nextRoadTitle.replace(/\s+/g, ' ').trim(),
+        secondaryLabel:
+          currentRoadClean && currentRoadClean !== nextRoadTitle
+            ? `${currentRoadClean} → ${bannerStep?.title || ''}`.trim()
+            : bannerStep?.title || '',
+        modifier: mod,
+        lanes: buildLaneArrows(bannerStep, closestWay)
+      }
+    : null;
 
   return {
     speedLimitKmh,
     speedLimitSource,
-    roadName: closestWay?.name || rawRoadTitle,
+    roadName: closestWay?.name || nextRoadTitle || 'Ana Yol',
     roadRef,
     signs,
-    gantry: {
-      leftHeader: leftDistrict,
-      leftSub: leftRoad,
-      leftModifier: mod,
-      rightHeader,
-      rightRef: roadRef,
-      rightSub: rightDestination,
-      lanes: laneArrows,
-      nextAfterNext: nextAfterNextStep || null
-    }
+    gantry
   };
 }
+
