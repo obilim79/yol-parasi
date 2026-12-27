@@ -488,8 +488,8 @@ export default function NavMapCanvas({
           const arrowWrap = el.querySelector('.yp-arrow-rotator');
           if (shell) {
             shell.style.transform = isChase3dNow
-              ? `translate(-50%,-62%) rotate(${heading.toFixed(1)}deg)`
-              : 'translate(-50%,-68%)';
+              ? `translate(-50%,-50%) rotate(${heading.toFixed(1)}deg)`
+              : 'translate(-50%,-50%)';
           }
           if (arrowWrap) {
             arrowWrap.style.transform = isChase3dNow
@@ -498,13 +498,21 @@ export default function NavMapCanvas({
           }
         }
 
-        // 2. Titremesiz 60fps kamera takibi (animate: false -> çakışan panTo sarsıntısı SIFIR!)
+        // 2. Titremesiz 60fps kamera takibi (Tam yatay ortalama X=%50 + alt HUD üstünde ferah konum!)
         if (isChase3dNow) {
           if (mapRotateWrapperRef.current) {
+            mapRotateWrapperRef.current.style.transformOrigin = '50% 50%';
             mapRotateWrapperRef.current.style.transform = `rotate(${(-heading).toFixed(2)}deg) scale(1.42)`;
           }
-          const ahead = offsetCoordAhead(lat, lng, heading, 170);
           const targetZoom = Math.max(15, map.getZoom());
+          const mapH = containerRef.current?.clientHeight || 800;
+          const mPerPx =
+            (156543.03392 * Math.max(0.2, Math.cos((lat * Math.PI) / 180))) /
+            Math.pow(2, targetZoom);
+          // İmleci ekranın yatay tam ortasında (%50) ve dikeyde ~%60 konumunda (alt bandın oldukça üstünde) tut!
+          const desiredScreenDownPx = Math.min(86, Math.max(48, mapH * 0.1));
+          const lookAheadMeters = (desiredScreenDownPx / 1.42) * mPerPx;
+          const ahead = offsetCoordAhead(lat, lng, heading, lookAheadMeters);
           map.setView(ahead, targetZoom, { animate: false });
         } else {
           if (mapRotateWrapperRef.current && mapRotateWrapperRef.current.style.transform) {
@@ -534,8 +542,13 @@ export default function NavMapCanvas({
     const L = window.L;
     const lGroup = liveLayerRef.current;
 
-    // 1. GPS Hassasiyet Halkası (kalıcı katman, yıkıp kurmaz)
-    if (liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
+    // 1. GPS Hassasiyet Halkası: Yalnızca planlama modunda göster; canlı navigasyonda ikinci daire/imleç OLMASIN!
+    if (
+      !isNavigating &&
+      liveGpsPos &&
+      Number.isFinite(liveGpsPos.lat) &&
+      Number.isFinite(liveGpsPos.lng)
+    ) {
       const radius = Math.min(200, Math.max(20, liveGpsPos.accuracy || 35));
       if (!gpsCircleRef.current) {
         gpsCircleRef.current = L.circle([liveGpsPos.lat, liveGpsPos.lng], {
@@ -550,21 +563,16 @@ export default function NavMapCanvas({
         gpsCircleRef.current.setRadius(radius);
       }
 
-      if (!isNavigating || !isRealGpsTracking) {
-        if (!gpsDotRef.current) {
-          gpsDotRef.current = L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
-            radius: 6,
-            color: '#ffffff',
-            weight: 2.5,
-            fillColor: '#0284c7',
-            fillOpacity: 1
-          }).addTo(lGroup);
-        } else {
-          gpsDotRef.current.setLatLng([liveGpsPos.lat, liveGpsPos.lng]);
-        }
-      } else if (gpsDotRef.current) {
-        lGroup.removeLayer(gpsDotRef.current);
-        gpsDotRef.current = null;
+      if (!gpsDotRef.current) {
+        gpsDotRef.current = L.circleMarker([liveGpsPos.lat, liveGpsPos.lng], {
+          radius: 6,
+          color: '#ffffff',
+          weight: 2.5,
+          fillColor: '#0284c7',
+          fillOpacity: 1
+        }).addTo(lGroup);
+      } else {
+        gpsDotRef.current.setLatLng([liveGpsPos.lat, liveGpsPos.lng]);
       }
     } else {
       if (gpsCircleRef.current) {
@@ -686,7 +694,7 @@ export default function NavMapCanvas({
 
     if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
 
-    // 5. Kalıcı Altın 3D Yön Oku İşaretçisini YALNIZCA İLK SEFERDE OLUŞTUR (DOM Yıkımı SIFIR!)
+    // 5. Kalıcı Altın 3D Yön Oku İşaretçisini YALNIZCA İLK SEFERDE OLUŞTUR (Tam ok merkezinde sabitlenmiş -> dönerken kaymaz!)
     if (!vehicleMarkerRef.current) {
       const goldenArrowSvg = `
         <svg width="42" height="42" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 6px 14px rgba(245,158,11,0.65));">
@@ -703,8 +711,8 @@ export default function NavMapCanvas({
       const persistentIcon = L.divIcon({
         className: 'yp-live-vehicle',
         html: `
-          <div class="yp-vehicle-shell" style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-68%);pointer-events:none;will-change:transform;">
-            <div class="yp-cost-pill" style="background:rgba(12,25,44,0.94);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);margin-bottom:4px;font-variant-numeric:tabular-nums;">
+          <div class="yp-vehicle-shell" style="position:relative;width:50px;height:50px;display:flex;align-items:center;justify-content:center;transform:translate(-50%,-50%);transform-origin:50% 50%;pointer-events:none;will-change:transform;">
+            <div class="yp-cost-pill" style="position:absolute;bottom:52px;left:50%;transform:translateX(-50%);background:rgba(12,25,44,0.94);color:#4ade80;border:1.5px solid rgba(74,222,128,0.85);border-radius:9999px;padding:3px 11px;font-size:11px;font-weight:900;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);font-variant-numeric:tabular-nums;">
               ${pillText}
             </div>
             <div class="yp-arrow-rotator" style="width:50px;height:50px;border-radius:9999px;background:radial-gradient(circle, rgba(250,204,21,0.28) 0%, rgba(250,204,21,0) 70%);display:flex;align-items:center;justify-content:center;transform:rotate(${Math.round(headingDeg)}deg);will-change:transform;">
@@ -828,7 +836,13 @@ export default function NavMapCanvas({
       if (next === 'chase3d') {
         if (!autoFollow && onToggleAutoFollow) onToggleAutoFollow();
         if (mapRef.current && Number.isFinite(curLat) && Number.isFinite(curLng)) {
-          const ahead = offsetCoordAhead(curLat, curLng, smoothHeadingRef.current, 170);
+          const mapH = containerRef.current?.clientHeight || 800;
+          const mPerPx =
+            (156543.03392 * Math.max(0.2, Math.cos((curLat * Math.PI) / 180))) /
+            Math.pow(2, 16);
+          const desiredScreenDownPx = Math.min(86, Math.max(48, mapH * 0.1));
+          const lookAheadMeters = (desiredScreenDownPx / 1.42) * mPerPx;
+          const ahead = offsetCoordAhead(curLat, curLng, smoothHeadingRef.current, lookAheadMeters);
           setSmoothHeadingDeg(smoothHeadingRef.current);
           mapRef.current.setView(ahead, 16, { animate: true, duration: 0.45 });
         }
@@ -886,7 +900,7 @@ export default function NavMapCanvas({
                 inset: 0,
                 width: '100%',
                 height: '100%',
-                transformOrigin: '50% 56%',
+                transformOrigin: '50% 50%',
                 transform: `rotate(${(-smoothHeadingDeg).toFixed(1)}deg) scale(1.42)`,
                 willChange: 'transform'
               }

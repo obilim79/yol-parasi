@@ -329,13 +329,13 @@ export default function LiveNavigationHud({
                     <Compass className="w-5 h-5" />
                   </div>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <div className="flex items-center gap-1 min-w-0 overflow-hidden">
                       <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-[9px] font-black uppercase tracking-wider shrink-0">
-                        Serbest Sürüş
+                        Serbest
                       </span>
                       {roadHud?.roadRef && (
-                        <span className="px-1.5 py-0.5 rounded bg-sky-600/80 text-white text-[9px] font-black shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-600/80 text-white text-[9px] font-black truncate">
                           {roadHud.roadRef}
                         </span>
                       )}
