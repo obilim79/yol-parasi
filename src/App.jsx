@@ -46,7 +46,8 @@ import {
   CheckCircle2,
   Wrench,
   MapPin,
-  Star
+  Star,
+  Compass
 } from 'lucide-react';
 import {
   DEFAULT_FUEL_PRICES,
@@ -113,6 +114,7 @@ function formatDurationTr(min) {
 }
 
 function formatDistTr(km) {
+  if (!Number.isFinite(km) || km <= 0.004) return '0 m';
   if (km < 1) return `${Math.max(10, Math.round(km * 1000))} m`;
   return `${km.toFixed(1).replace('.', ',')} km`;
 }
@@ -408,8 +410,13 @@ export default function App() {
     [selectedRouteAlt, fromPoint, toPoint, routesLoading]
   );
 
-  // CANLI NAVİGASYON & GERÇEKLEŞEN MALİYET STATE
+  // CANLI NAVİGASYON, SERBEST SÜRÜŞ & GERÇEKLEŞEN MALİYET STATE
   const [isNavigating, setIsNavigating] = useState(false);
+  const [isFreeDrive, setIsFreeDrive] = useState(false);
+  const [freeDriveStartMs, setFreeDriveStartMs] = useState(null);
+  const [freeDriveNowMs, setFreeDriveNowMs] = useState(() => Date.now());
+  const [gpsDrivenTrail, setGpsDrivenTrail] = useState([]);
+  const [isRerouting, setIsRerouting] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
   const [simSpeed, setSimSpeed] = useState(30);
   const [currentKm, setCurrentKm] = useState(0);
@@ -432,6 +439,9 @@ export default function App() {
   const prevCrossedRef = useRef(0);
   const lastSpokenRef = useRef(null);
   const lastRerouteMsRef = useRef(0);
+  const isReroutingRef = useRef(false);
+  const rerouteSeqRef = useRef(0);
+  const offRouteHitsRef = useRef(0);
   const liveSpeedRef = useRef(0);
   const simTickRef = useRef(0);
   const itineraryRef = useRef(null);
@@ -441,9 +451,19 @@ export default function App() {
   const wakeLockRef = useRef(null);
   const gpsCrossedTollIdsRef = useRef(new Set());
   const isRealGpsRef = useRef(false);
+  const isNavigatingRef = useRef(false);
+  const isFreeDriveRef = useRef(false);
+  const voiceEnabledRef = useRef(false);
+  const toPointRef = useRef(toPoint);
+  const selectedRouteAltRef = useRef(selectedRouteAlt);
   const liveTollGatesRef = useRef([]);
   const activeAxleClassRef = useRef(1);
   const calcResultRef = useRef(null);
+  const activeVehicleRatesRef = useRef({
+    perKmUrban: 4.5,
+    perKmHighway: 3.4,
+    avgPerKm: 4.1
+  });
 
   // MODALLAR
   const [showAnimModal, setShowAnimModal] = useState(false);
@@ -559,6 +579,7 @@ export default function App() {
 
   // ÜCRETLİ + ÜCRETSİZ ALTERNATİF KARAYOLU ROTALARINI ÇEK (/api/route/directions + doğrudan OSRM & Valhalla yedeği)
   useEffect(() => {
+    if (isNavigatingRef.current) return;
     let cancelled = false;
     const air = calculateHaversineKm(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng);
     const estKm = Math.max(0.8, Number((air * 1.26).toFixed(1)));
@@ -1044,13 +1065,15 @@ export default function App() {
   const bannerStep = itinerary?.steps?.[bannerStepIdx] || telemetry?.currentStep || null;
   const nextAfterNextStep = itinerary?.steps?.[bannerStepIdx + 1] || null;
 
-  // ROTA DIŞINA ÇIKILSA DA SIFIRLANMAYAN GERÇEKLEŞEN MALİYET (Gerçek GPS Odometresinden!)
-  const useGpsOdometer = isRealGpsTracking || gpsOdometerKm > 0;
+  // ROTA DIŞINA ÇIKILSA DA SIFIRLANMAYAN GERÇEKLEŞEN MALİYET (Gerçek GPS Odometresinden + Serbest Sürüş!)
+  const useGpsOdometer = isFreeDrive || isRealGpsTracking || gpsOdometerKm > 0;
   const effectiveDrivenKm = useGpsOdometer ? gpsOdometerKm : Number(telemetry.currentKm) || 0;
   const effectiveLiveFuelCost = useGpsOdometer
     ? gpsAccruedFuelCost
     : Number(telemetry.liveFuelOrMeterCost) || 0;
-  const effectiveLiveTollAndOtherCost = useGpsOdometer
+  const effectiveLiveTollAndOtherCost = isFreeDrive
+    ? gpsAccruedTollCost
+    : useGpsOdometer
     ? gpsAccruedTollCost +
       (Number(telemetry.liveTicketCost) || 0) +
       (Number(telemetry.liveParkingCost) || 0)
@@ -1058,7 +1081,9 @@ export default function App() {
       (Number(telemetry.liveTicketCost) || 0) +
       (Number(telemetry.liveParkingCost) || 0);
   const effectiveLiveCashTotal = Number((effectiveLiveFuelCost + effectiveLiveTollAndOtherCost).toFixed(2));
-  const effectiveProgressPct = useGpsOdometer
+  const effectiveProgressPct = isFreeDrive
+    ? 100
+    : useGpsOdometer
     ? Math.min(
         100,
         Math.max(
@@ -1069,22 +1094,54 @@ export default function App() {
         )
       )
     : Number(telemetry.progressPct) || 0;
-  const lockedPlannedCost =
-    tripPlannedEstimate?.cost ??
-    (navSourceMode === 'alternatif'
-      ? Number(activeSmartAlternative?.totalCost) || 0
-      : Number(activeOption?.totalCost) || 0);
+  const lockedPlannedCost = isFreeDrive
+    ? 0
+    : tripPlannedEstimate?.cost ??
+      (navSourceMode === 'alternatif'
+        ? Number(activeSmartAlternative?.totalCost) || 0
+        : Number(activeOption?.totalCost) || 0);
+
+  // Seçili aracın rota olmadan anlık km başı yakıt/enerji maliyeti (Serbest Navigasyon + Gerçek GPS)
+  const activeVehicleRates = useMemo(() => {
+    const unitPrice =
+      Number(fuelPrices?.[activeVehicle.fuel]) ||
+      Number(calculationResult?.unitPrice) ||
+      76;
+    const cityCons = Number(calculationResult?.effCityCons) || Number(activeVehicle.city) || 6.5;
+    const hwyCons = Number(calculationResult?.effHwyCons) || Number(activeVehicle.highway) || 5.0;
+    const perKmUrban = Number(((cityCons / 100) * unitPrice).toFixed(3));
+    const perKmHighway = Number(((hwyCons / 100) * unitPrice).toFixed(3));
+    const avgPerKm = Number((perKmUrban * 0.65 + perKmHighway * 0.35).toFixed(2));
+    return { perKmUrban, perKmHighway, avgPerKm };
+  }, [activeVehicle.fuel, activeVehicle.city, activeVehicle.highway, fuelPrices, calculationResult?.unitPrice, calculationResult?.effCityCons, calculationResult?.effHwyCons]);
+
+  // Serbest sürüş geçen süre sayacı
+  useEffect(() => {
+    if (!isNavigating || !isFreeDrive || !freeDriveStartMs) return;
+    setFreeDriveNowMs(Date.now());
+    const t = setInterval(() => setFreeDriveNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [isNavigating, isFreeDrive, freeDriveStartMs]);
+
+  const freeDriveElapsedMin =
+    isFreeDrive && freeDriveStartMs
+      ? Math.max(0, Math.floor((freeDriveNowMs - freeDriveStartMs) / 60000))
+      : 0;
 
   // Canlı OpenStreetMap Overpass Hız Limiti & Trafik Levhası Çekici (~350m hücre önbellekli)
   const navCoordLat =
-    isRealGpsTracking && Number.isFinite(liveGpsPos?.lat)
+    (isFreeDrive || isRealGpsTracking) && Number.isFinite(liveGpsPos?.lat)
       ? liveGpsPos.lat
+      : isFreeDrive
+      ? fromPoint.lat
       : Array.isArray(telemetry.position)
       ? telemetry.position[0]
       : fromPoint.lat;
   const navCoordLng =
-    isRealGpsTracking && Number.isFinite(liveGpsPos?.lng)
+    (isFreeDrive || isRealGpsTracking) && Number.isFinite(liveGpsPos?.lng)
       ? liveGpsPos.lng
+      : isFreeDrive
+      ? fromPoint.lng
       : Array.isArray(telemetry.position)
       ? telemetry.position[1]
       : fromPoint.lng;
@@ -1105,6 +1162,11 @@ export default function App() {
   }, [isNavigating, osmCellKey]);
 
   const fallbackLegalLimitKmh = useMemo(() => {
+    if (isFreeDrive) {
+      if (liveSpeedKmh >= 98) return activeVehicle.vehicleType === 'truck' ? 90 : activeVehicle.vehicleType === 'bus' ? 100 : 110;
+      if (liveSpeedKmh >= 72) return 82;
+      return 50;
+    }
     const dyn = computeDynamicSegmentSpeed({
       currentKm,
       itinerary,
@@ -1116,7 +1178,7 @@ export default function App() {
       tickPhase: 0
     });
     return dyn.speedLimitKmh || 50;
-  }, [currentKm, itinerary, activeVehicle.vehicleType, activeVehicle.cargoTons, trafficLevel, selectedRouteAlt?.isTollFree]);
+  }, [isFreeDrive, liveSpeedKmh, currentKm, itinerary, activeVehicle.vehicleType, activeVehicle.cargoTons, trafficLevel, selectedRouteAlt?.isTollFree]);
 
   const roadHud = useMemo(
     () =>
@@ -1124,16 +1186,17 @@ export default function App() {
         lat: navCoordLat,
         lng: navCoordLng,
         vehicleType: activeVehicle.vehicleType,
-        currentStep: telemetry.currentStep,
-        bannerStep,
-        nextAfterNextStep,
-        distanceToNextKm: telemetry.distanceToNextEventKm,
+        currentStep: isFreeDrive ? null : telemetry.currentStep,
+        bannerStep: isFreeDrive ? null : bannerStep,
+        nextAfterNextStep: isFreeDrive ? null : nextAfterNextStep,
+        distanceToNextKm: isFreeDrive ? null : telemetry.distanceToNextEventKm,
         fromPoint,
-        toPoint,
+        toPoint: isFreeDrive ? null : toPoint,
         fallbackSpeedLimitKmh: fallbackLegalLimitKmh,
         osmSnapshot: osmRoadSnapshot
       }),
     [
+      isFreeDrive,
       navCoordLat,
       navCoordLng,
       activeVehicle.vehicleType,
@@ -1278,11 +1341,259 @@ export default function App() {
   // Her renderda güncel rotayı & GPS defteri referanslarını tut (watchPosition eski veride takılı kalmasın!)
   itineraryRef.current = itinerary;
   isRealGpsRef.current = isRealGpsTracking;
+  isNavigatingRef.current = isNavigating;
+  isFreeDriveRef.current = isFreeDrive;
+  voiceEnabledRef.current = voiceEnabled;
+  toPointRef.current = toPoint;
+  selectedRouteAltRef.current = selectedRouteAlt;
   liveTollGatesRef.current = liveTollGates;
   activeAxleClassRef.current = activeVehicle?.axleClass || 1;
   calcResultRef.current = calculationResult;
+  activeVehicleRatesRef.current = activeVehicleRates;
 
-  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Odometre Maliyeti + Rota Dışı Yeniden Hesaplama + WakeLock)
+  // CANLI ROTA DIŞI ANLIK YENİDEN ROTA ÇİZİMİ (Hızlı OSRM / Backend Yarışı + Valhalla Yedeği — Maliyet & Odometre SIFIRLANMAZ!)
+  const triggerLiveReroute = useCallback(
+    async (curLat, curLng, reason = 'offroute') => {
+      if (isFreeDriveRef.current || !isNavigatingRef.current || isReroutingRef.current) return;
+      const dst = toPointRef.current;
+      if (!dst || !Number.isFinite(dst.lat) || !Number.isFinite(dst.lng)) return;
+
+      // Hedefe zaten <75m mesafedeysek yeniden rota çizme
+      const distToDestM = calculateHaversineKm(curLat, curLng, dst.lat, dst.lng) * 1000;
+      if (distToDestM < 75) return;
+
+      isReroutingRef.current = true;
+      setIsRerouting(true);
+      lastRerouteMsRef.current = Date.now();
+      offRouteHitsRef.current = 0;
+      const seq = ++rerouteSeqRef.current;
+      const preferTollFree = Boolean(selectedRouteAltRef.current?.isTollFree);
+
+      if (reason === 'offroute') {
+        showToast(
+          'info',
+          'Rotadan çıkıldı — hedefe yeni rota çiziliyor (gerçekleşen maliyet korunuyor)...'
+        );
+      }
+
+      const fetchDirectOsrm = async () => {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const url = `https://router.project-osrm.org/route/v1/driving/${curLng},${curLat};${dst.lng},${dst.lat}?overview=full&geometries=geojson&steps=true`;
+          const r = await fetch(url, { signal: ctrl.signal });
+          clearTimeout(t);
+          if (!r.ok) return null;
+          const json = await r.json();
+          const route = json?.routes?.[0];
+          const coords = (route?.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
+          if (coords.length < 2) return null;
+          return {
+            distanceKm: Number((route.distance / 1000).toFixed(1)),
+            durationMin: Math.max(1, Math.round(route.duration / 60)),
+            polyline: coords,
+            steps: parseClientOsrmSteps(route, curLat, curLng),
+            isTollFree: false
+          };
+        } catch {
+          clearTimeout(t);
+          return null;
+        }
+      };
+
+      const fetchBackendRoute = async () => {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 4500);
+        try {
+          const qs = new URLSearchParams({
+            fromLat: String(curLat),
+            fromLng: String(curLng),
+            toLat: String(dst.lat),
+            toLng: String(dst.lng)
+          });
+          const r = await fetch(`/api/route/directions?${qs.toString()}`, { signal: ctrl.signal });
+          clearTimeout(t);
+          if (!r.ok) return null;
+          const data = await r.json();
+          const list = Array.isArray(data?.alternatives) ? data.alternatives : [];
+          const picked = preferTollFree
+            ? list.find((a) => a.isTollFree) || list[0]
+            : list[0];
+          if (picked && Array.isArray(picked.polyline) && picked.polyline.length >= 2) {
+            return {
+              distanceKm: picked.distanceKm,
+              durationMin: picked.durationMin,
+              polyline: picked.polyline,
+              steps: picked.steps || [],
+              isTollFree: Boolean(picked.isTollFree)
+            };
+          }
+          if (Array.isArray(data?.polyline) && data.polyline.length >= 2) {
+            return {
+              distanceKm: data.distanceKm,
+              durationMin: data.durationMin,
+              polyline: data.polyline,
+              steps: data.steps || [],
+              isTollFree: false
+            };
+          }
+          return null;
+        } catch {
+          clearTimeout(t);
+          return null;
+        }
+      };
+
+      const fetchValhallaRoute = async (avoidTolls) => {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5500);
+        try {
+          const r = await fetch('https://valhalla1.openstreetmap.de/route', {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              locations: [
+                { lat: curLat, lon: curLng },
+                { lat: dst.lat, lon: dst.lng }
+              ],
+              costing: 'auto',
+              costing_options: {
+                auto: avoidTolls
+                  ? { use_tolls: 0, use_ferry: 0, use_highways: 0.35 }
+                  : { use_tolls: 1 }
+              },
+              directions_options: { units: 'kilometers', language: 'tr-TR' }
+            })
+          });
+          clearTimeout(t);
+          if (!r.ok) return null;
+          const json = await r.json();
+          const leg = json?.trip?.legs?.[0];
+          if (!leg?.shape) return null;
+          const poly = decodePolyline6Client(leg.shape);
+          if (poly.length < 2) return null;
+          const km = Number((json.trip.summary?.length || 0).toFixed(1));
+          const min = Math.max(1, Math.round((json.trip.summary?.time || 0) / 60));
+          const steps = (leg.maneuvers || []).map((m, i) => {
+            const pt = poly[Math.min(poly.length - 1, Math.max(0, m.begin_shape_index || 0))] || [curLat, curLng];
+            return {
+              id: `val_rr_${seq}_${i}`,
+              atKm: 0,
+              distanceKm: Number((m.length || 0).toFixed(2)),
+              durationMin: Number(((m.time || 0) / 60).toFixed(1)),
+              kind: m.type <= 3 ? 'depart' : m.type <= 6 ? 'arrive' : 'turn',
+              maneuverType: m.type <= 3 ? 'depart' : m.type <= 6 ? 'arrive' : 'turn',
+              modifier: mapClientValhallaModifier(m.type),
+              title: (m.instruction || 'Devam edin').split('.')[0].slice(0, 56),
+              instruction: m.instruction || 'Devam edin',
+              roadOrLine: (m.street_names || []).join(' · ') || 'Ana Yol',
+              lat: pt[0],
+              lng: pt[1],
+              checkpointCost: 0
+            };
+          });
+          let runKm = 0;
+          steps.forEach((s) => {
+            s.atKm = Number(runKm.toFixed(2));
+            runKm += s.distanceKm;
+          });
+          return {
+            distanceKm: km,
+            durationMin: min,
+            polyline: poly,
+            steps,
+            isTollFree: avoidTolls
+          };
+        } catch {
+          clearTimeout(t);
+          return null;
+        }
+      };
+
+      try {
+        let nextRoute = null;
+        if (preferTollFree) {
+          nextRoute = (await fetchValhallaRoute(true)) || (await fetchDirectOsrm()) || (await fetchBackendRoute());
+        } else {
+          // OSRM ve yerel backend'i yarıştır — ilk dönen gerçek yol çizgisini beklemeden uygula!
+          const raceWinner = await new Promise((resolve) => {
+            let settled = false;
+            let doneCount = 0;
+            const handle = (val) => {
+              doneCount += 1;
+              if (!settled && val && Array.isArray(val.polyline) && val.polyline.length >= 2) {
+                settled = true;
+                resolve(val);
+              } else if (!settled && doneCount >= 2) {
+                settled = true;
+                resolve(null);
+              }
+            };
+            fetchDirectOsrm().then(handle);
+            fetchBackendRoute().then(handle);
+          });
+          nextRoute = raceWinner || (await fetchValhallaRoute(false));
+        }
+
+        if (
+          seq !== rerouteSeqRef.current ||
+          !isNavigatingRef.current ||
+          isFreeDriveRef.current
+        ) {
+          return;
+        }
+
+        if (nextRoute && Array.isArray(nextRoute.polyline) && nextRoute.polyline.length >= 2) {
+          const reroutedId = `route_rerouted_${seq}`;
+          const reroutedAlt = {
+            id: reroutedId,
+            label: nextRoute.isTollFree
+              ? 'Güncel Rota (Ücretsiz)'
+              : 'Güncel Rota (Yeniden Çizildi)',
+            isTollFree: Boolean(nextRoute.isTollFree),
+            distanceKm: nextRoute.distanceKm,
+            durationMin: nextRoute.durationMin,
+            polyline: nextRoute.polyline,
+            steps: nextRoute.steps || []
+          };
+
+          setRouteAlternatives([reroutedAlt]);
+          setSelectedAltId(reroutedId);
+          setNavSourceMode('standard');
+          setCurrentKm(0);
+          prevCrossedRef.current = 0;
+          lastSpokenRef.current = null;
+          showToast(
+            'ok',
+            `Yeni rota çizildi: ${formatDistTr(nextRoute.distanceKm)} · ${formatDurationTr(
+              nextRoute.durationMin
+            )}`
+          );
+
+          if (voiceEnabledRef.current && typeof window !== 'undefined' && window.speechSynthesis) {
+            try {
+              window.speechSynthesis.cancel();
+              const u = new SpeechSynthesisUtterance('Rotadan çıkıldı, yeni rota hesaplandı.');
+              u.lang = 'tr-TR';
+              u.rate = 1.05;
+              window.speechSynthesis.speak(u);
+            } catch {
+              // ignore speech errors
+            }
+          }
+        }
+      } finally {
+        if (seq === rerouteSeqRef.current) {
+          isReroutingRef.current = false;
+          setIsRerouting(false);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Odometre Maliyeti + Serbest Sürüş + Anlık Rota Dışı Yeniden Çizim + WakeLock)
   const stopRealGpsTracking = useCallback(() => {
     if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(gpsWatchRef.current);
@@ -1298,6 +1609,9 @@ export default function App() {
     }
     prevGpsFixRef.current = null;
     gpsFirstFixRef.current = false;
+    offRouteHitsRef.current = 0;
+    isReroutingRef.current = false;
+    setIsRerouting(false);
     isRealGpsRef.current = false;
     setIsRealGpsTracking(false);
   }, []);
@@ -1366,14 +1680,26 @@ export default function App() {
           speedKmh: kmh
         });
 
+        // Gerçek GPS sürüş izini kaydet (Serbest Sürüş + Yeniden Rota Çizimi sonrası kat edilen iz)
+        if (!prevFix || validMovedKm > 0) {
+          setGpsDrivenTrail((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && calculateHaversineKm(last[0], last[1], latitude, longitude) * 1000 < 5) {
+              return prev;
+            }
+            const next = [...prev, [latitude, longitude]];
+            return next.length > 2500 ? next.slice(next.length - 2500) : next;
+          });
+        }
+
         const curItin = itineraryRef.current;
 
-        // 2b. Gidilen gerçek km'yi ve anlık yakıt/taksimetre maliyetini sürekli ekle!
+        // 2b. Gidilen gerçek km'yi ve seçili aracın anlık yakıt/taksimetre maliyetini sürekli ekle!
         if (validMovedKm > 0) {
-          const cr = curItin?.continuousRate;
-          const calc = calcResultRef.current;
-          const fallbackUrban = calc ? ((calc.effCityCons || 7) / 100) * (calc.unitPrice || 72) : 4.5;
-          const fallbackHwy = calc ? ((calc.effHwyCons || 5.2) / 100) * (calc.unitPrice || 72) : 3.4;
+          const vehRates = activeVehicleRatesRef.current;
+          const cr = isFreeDriveRef.current ? null : curItin?.continuousRate;
+          const fallbackUrban = vehRates?.perKmUrban || 4.5;
+          const fallbackHwy = vehRates?.perKmHighway || 3.4;
           const perKmRate = cr
             ? kmh <= 60
               ? Number(cr.perKmUrban) || fallbackUrban
@@ -1387,7 +1713,7 @@ export default function App() {
           setGpsAccruedFuelCost((prev) => Number((prev + deltaCost).toFixed(3)));
         }
 
-        // 2c. Gerçek GPS konumundan gişe / köprü geçişlerini doğrudan yakala (rota dışından geçilse bile!)
+        // 2c. Gerçek GPS konumundan gişe / köprü geçişlerini doğrudan yakala (rota dışından veya serbest sürüşte geçilse bile!)
         const gates = liveTollGatesRef.current || [];
         const axle = activeAxleClassRef.current || 1;
         for (const gate of gates) {
@@ -1404,6 +1730,18 @@ export default function App() {
           }
         }
 
+        // SERBEST NAVİGASYON MODU: Rota projeksiyonu ve yeniden rota çizimi yok — sadece canlı sürüş & maliyet!
+        if (isFreeDriveRef.current) {
+          if (!gpsFirstFixRef.current) {
+            gpsFirstFixRef.current = true;
+            showToast(
+              'ok',
+              `Serbest Navigasyon GPS bağlandı (±${Math.round(accuracy || 20)} m) — sürüş maliyeti canlı işleniyor.`
+            );
+          }
+          return;
+        }
+
         if (!curItin) return;
 
         const projected = projectGpsOntoRoute(
@@ -1414,47 +1752,34 @@ export default function App() {
           curItin.totalDistanceKm
         );
 
-        // İlk GPS kilidi: kullanıcı mevcut rotadan >400m uzaktaysa kalkışı gerçek konumuna taşı
+        // İlk GPS kilidi: kullanıcı mevcut rotadan >90m uzaktaysa doğrudan hedefe yeni yol çiz!
         if (!gpsFirstFixRef.current) {
           gpsFirstFixRef.current = true;
           showToast(
             'ok',
             `Canlı GPS bağlandı (±${Math.round(accuracy || 20)} m) — gidilen gerçek km'den maliyet hesaplanıyor!`
           );
-          if (projected && projected.offRouteMeters > 400) {
-            lastRerouteMsRef.current = Date.now();
-            reverseGeocodeAny(latitude, longitude)
-              .then((loc) => {
-                setFromPoint({ ...loc, lat: Number(latitude.toFixed(6)), lng: Number(longitude.toFixed(6)) });
-              })
-              .catch(() => {
-                setFromPoint((p) => ({
-                  ...p,
-                  lat: Number(latitude.toFixed(6)),
-                  lng: Number(longitude.toFixed(6))
-                }));
-              });
+          if (projected && projected.offRouteMeters > 90) {
+            triggerLiveReroute(latitude, longitude, 'initial');
             return;
           }
         }
 
         if (projected && Number.isFinite(projected.snappedKm)) {
           setCurrentKm(projected.snappedKm);
-          // Rotadan >250 metre sapıldıysa 15 sn arayla otomatik yeniden hesapla (Maliyet & km SIFIRLANMAZ!)
-          if (
-            projected.offRouteMeters > 250 &&
-            Date.now() - lastRerouteMsRef.current > 15000
-          ) {
-            lastRerouteMsRef.current = Date.now();
-            showToast(
-              'info',
-              'Rotadan çıkıldı — yeni rota hesaplanıyor (gerçekleşen maliyet ve gidilen km korunuyor)...'
-            );
-            setFromPoint((prev) => ({
-              ...prev,
-              lat: Number(latitude.toFixed(6)),
-              lng: Number(longitude.toFixed(6))
-            }));
+
+          // ANLIK ROTA DIŞI ALGILAMA: >55m üst üste 2 konumda VEYA >110m tek konumda (6 sn soğuma) → hedefe yeni rota çiz!
+          if (projected.offRouteMeters <= 45) {
+            offRouteHitsRef.current = 0;
+          } else if (projected.offRouteMeters > 55) {
+            offRouteHitsRef.current += 1;
+            const shouldReroute =
+              (offRouteHitsRef.current >= 2 || projected.offRouteMeters > 110) &&
+              !isReroutingRef.current &&
+              Date.now() - lastRerouteMsRef.current > 6000;
+            if (shouldReroute) {
+              triggerLiveReroute(latitude, longitude, 'offroute');
+            }
           }
         }
       };
@@ -1534,7 +1859,7 @@ export default function App() {
         opts
       );
     },
-    [stopRealGpsTracking, showToast]
+    [stopRealGpsTracking, showToast, triggerLiveReroute, triggerCheckpointBanner]
   );
 
   const toggleRealGpsTracking = () => {
@@ -1557,8 +1882,11 @@ export default function App() {
 
     setIsSimulating(false);
     setIsRealGpsTracking(true);
+    isRealGpsRef.current = true;
     gpsFirstFixRef.current = false;
     prevGpsFixRef.current = null;
+    offRouteHitsRef.current = 0;
+    lastRerouteMsRef.current = 0;
     showToast('info', 'Canlı GPS uydusu bağlanıyor... Lütfen konum iznini onaylayın.');
 
     // KRİTİK (iOS Safari): Geolocation doğrudan tıklama olayında SENKRON çağrılmalı!
@@ -1628,6 +1956,71 @@ export default function App() {
     setToPoint(fromPoint);
   };
 
+  // SERBEST NAVİGASYON (Rota olmadan seçili araçla canlı GPS sürüş, anlık maliyet, gişe ve hız limiti!)
+  const startFreeDriveNavigation = () => {
+    setPickMode(null);
+    setNavSourceMode('standard');
+    setTripPlannedEstimate(null);
+    setGpsOdometerKm(0);
+    setGpsAccruedFuelCost(0);
+    setGpsAccruedTollCost(0);
+    setGpsDrivenTrail(
+      liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)
+        ? [[liveGpsPos.lat, liveGpsPos.lng]]
+        : []
+    );
+    gpsCrossedTollIdsRef.current = new Set();
+    offRouteHitsRef.current = 0;
+    isReroutingRef.current = false;
+    setIsRerouting(false);
+    setCurrentKm(0);
+    liveSpeedRef.current = 0;
+    setLiveSpeedKmh(0);
+    setIsSimulating(false);
+    setAutoFollow(true);
+    setFreeDriveStartMs(Date.now());
+    setFreeDriveNowMs(Date.now());
+
+    // Ref'leri senkron güncelle ki anlık GPS ilk kilidi hemen Serbest Sürüş modunda çalışsın
+    isFreeDriveRef.current = true;
+    isNavigatingRef.current = true;
+    setIsFreeDrive(true);
+    setIsNavigating(true);
+    setSidebarOpen(false);
+
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation &&
+      (typeof window === 'undefined' || window.isSecureContext)
+    ) {
+      setIsRealGpsTracking(true);
+      isRealGpsRef.current = true;
+      gpsFirstFixRef.current = false;
+      prevGpsFixRef.current = null;
+      showToast(
+        'ok',
+        `Serbest Navigasyon (${activeVehicle.nickname || activeVehicle.model}) başladı — rota olmadan canlı km & yakıt maliyeti izleniyor.`
+      );
+      startGpsWatchWithOptions(true);
+
+      if (navigator.wakeLock?.request) {
+        navigator.wakeLock
+          .request('screen')
+          .then((wl) => {
+            wakeLockRef.current = wl;
+          })
+          .catch(() => {
+            // ignore unsupported wakeLock
+          });
+      }
+    } else {
+      showToast(
+        'info',
+        `Serbest Navigasyon (${activeVehicle.nickname || activeVehicle.model}) açıldı — canlı GPS için HTTPS üzerinden konum izni gerekir.`
+      );
+    }
+  };
+
   const startNavigation = (source = 'standard') => {
     const initPlannedCost =
       source === 'alternatif'
@@ -1638,6 +2031,14 @@ export default function App() {
         ? Number(activeSmartAlternative?.itinerary?.totalDistanceKm) || itinerary.totalDistanceKm
         : itinerary.totalDistanceKm;
 
+    isFreeDriveRef.current = false;
+    setIsFreeDrive(false);
+    setFreeDriveStartMs(null);
+    setGpsDrivenTrail([]);
+    offRouteHitsRef.current = 0;
+    lastRerouteMsRef.current = 0;
+    isReroutingRef.current = false;
+    setIsRerouting(false);
     setNavSourceMode(source);
     setPickMode(null);
     setTripPlannedEstimate({
@@ -1650,6 +2051,7 @@ export default function App() {
     setGpsAccruedFuelCost(0);
     setGpsAccruedTollCost(0);
     gpsCrossedTollIdsRef.current = new Set();
+    isNavigatingRef.current = true;
     setIsNavigating(true);
     setCurrentKm(0);
     liveSpeedRef.current = 0;
@@ -1659,24 +2061,36 @@ export default function App() {
   };
 
   const stopNavigation = () => {
+    const wasFreeDrive = isFreeDrive;
     const driven = Number(effectiveDrivenKm) || 0;
     const actualCash = Number(effectiveLiveCashTotal) || 0;
     const plannedTotal = Number(lockedPlannedCost) || 0;
-    const plannedKm = Number(tripPlannedEstimate?.distanceKm) || itinerary.totalDistanceKm;
+    const plannedKm = wasFreeDrive
+      ? driven
+      : Number(tripPlannedEstimate?.distanceKm) || itinerary.totalDistanceKm;
 
+    isNavigatingRef.current = false;
+    isFreeDriveRef.current = false;
     setIsNavigating(false);
+    setIsFreeDrive(false);
+    setFreeDriveStartMs(null);
+    setIsRerouting(false);
     setIsSimulating(false);
     stopRealGpsTracking();
     setSidebarOpen(true);
 
-    if (driven >= 0.3) {
+    if (driven >= (wasFreeDrive ? 0.05 : 0.3)) {
       setTripSummaryModal({
-        from: tripPlannedEstimate?.from || `${fromPoint.district}, ${fromPoint.province}`,
-        to: tripPlannedEstimate?.to || `${toPoint.district}, ${toPoint.province}`,
+        from: wasFreeDrive
+          ? `Serbest Sürüş (${activeVehicle.nickname || activeVehicle.model})`
+          : tripPlannedEstimate?.from || `${fromPoint.district}, ${fromPoint.province}`,
+        to: wasFreeDrive
+          ? roadHud?.roadName || 'Rota Olmadan Sürüş'
+          : tripPlannedEstimate?.to || `${toPoint.district}, ${toPoint.province}`,
         drivenKm: Number(driven.toFixed(1)),
         plannedKm: Number(plannedKm.toFixed(1)),
         actualCost: Math.round(actualCash),
-        plannedCost: Math.round(plannedTotal),
+        plannedCost: wasFreeDrive ? Math.round(actualCash) : Math.round(plannedTotal),
         fuelCost: Math.round(Number(effectiveLiveFuelCost) || 0),
         tollCost: Math.round(Number(effectiveLiveTollAndOtherCost) || 0)
       });
@@ -1906,6 +2320,8 @@ export default function App() {
         }}
         telemetry={telemetry}
         isNavigating={isNavigating}
+        isFreeDrive={isFreeDrive}
+        gpsDrivenTrail={gpsDrivenTrail}
         vehicleType={activeVehicle.vehicleType}
         activeModeId={
           isAlternatifActive ? activeSmartAlternative?.itinerary?.modeId || 'alt_transit' : activeOption?.id || 'car_highway'
@@ -2019,13 +2435,13 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setSidebarOpen(false)}
-                title="Paneli Gizle (Tam Harita)"
-                className={`p-2 rounded-xl border transition ${
-                  darkMode ? 'bg-slate-950 border-slate-800 hover:border-slate-700' : 'bg-slate-50 border-slate-200'
-                }`}
+                data-testid="free-drive-btn"
+                onClick={startFreeDriveNavigation}
+                title={`Serbest Navigasyon — Rota olmadan ${activeVehicle.nickname || activeVehicle.model} ile sürüş`}
+                className="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/60 text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition shrink-0"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <Compass className="w-3.5 h-3.5 shrink-0" />
+                <span>Serbest</span>
               </button>
             </div>
           </header>
@@ -3093,9 +3509,14 @@ export default function App() {
         </aside>
       )}
 
-      {/* 3 & 4. YENİ PRO COCKPIT CANLI NAVİGASYON HUD (MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR + HIZ LİMİTİ + ODOMETRE TAKSİMETRE) */}
+      {/* 3 & 4. YENİ PRO COCKPIT CANLI NAVİGASYON HUD (MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR + HIZ LİMİTİ + ODOMETRE TAKSİMETRE + SERBEST SÜRÜŞ) */}
       {isNavigating && (
         <LiveNavigationHud
+          isFreeDrive={isFreeDrive}
+          isRerouting={isRerouting}
+          activeVehicleName={activeVehicle.nickname || `${activeVehicle.brand} ${activeVehicle.model}`}
+          freeDriveElapsedMin={freeDriveElapsedMin}
+          freeDrivePerKmRate={activeVehicleRates.avgPerKm}
           bannerStep={bannerStep}
           nextAfterNextStep={nextAfterNextStep}
           distanceToNextEventKm={telemetry.distanceToNextEventKm}

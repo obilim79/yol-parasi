@@ -35,6 +35,8 @@ export default function NavMapCanvas({
   onSelectAlternative,
   telemetry,
   isNavigating,
+  isFreeDrive = false,
+  gpsDrivenTrail = [],
   vehicleType = 'car',
   activeModeId = 'car_highway',
   darkMode = true,
@@ -240,6 +242,9 @@ export default function NavMapCanvas({
     rGroup.clearLayers();
     mGroup.clearLayers();
 
+    // Serbest Navigasyon (rota yok): yalnızca açık harita + canlı araç imleci + sürüş izi!
+    if (isFreeDrive) return;
+
     // 1. Seçili olmayan alternatif yolları tıklanabilir ikincil çizgiler olarak çiz
     if (!isNavigating && activeModeId === 'car_highway' && Array.isArray(alternativeRoutes)) {
       alternativeRoutes.forEach((alt) => {
@@ -409,22 +414,35 @@ export default function NavMapCanvas({
     alternativeRoutes,
     selectedAltId,
     isNavigating,
+    isFreeDrive,
     activeModeId
   ]);
 
-  // Canlı Navigasyon Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
+  // Canlı Navigasyon / Serbest Sürüş Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
   useEffect(() => {
     if (!leafletReady || !mapRef.current) return;
     if (isNavigating && !prevNavigatingRef.current) {
       const rawPos = telemetry?.position;
-      const lat = Array.isArray(rawPos) ? rawPos[0] : fromPoint.lat;
-      const lng = Array.isArray(rawPos) ? rawPos[1] : fromPoint.lng;
+      const lat = isFreeDrive
+        ? Number.isFinite(liveGpsPos?.lat)
+          ? liveGpsPos.lat
+          : fromPoint.lat
+        : Array.isArray(rawPos)
+        ? rawPos[0]
+        : fromPoint.lat;
+      const lng = isFreeDrive
+        ? Number.isFinite(liveGpsPos?.lng)
+          ? liveGpsPos.lng
+          : fromPoint.lng
+        : Array.isArray(rawPos)
+        ? rawPos[1]
+        : fromPoint.lng;
       if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        mapRef.current.setView([lat, lng], 14, { animate: true });
+        mapRef.current.setView([lat, lng], isFreeDrive ? 16 : 14, { animate: true });
       }
     }
     prevNavigatingRef.current = isNavigating;
-  }, [leafletReady, isNavigating, fromPoint.lat, fromPoint.lng]);
+  }, [leafletReady, isNavigating, isFreeDrive, fromPoint.lat, fromPoint.lng]);
 
   // 60FPS PÜRÜZSÜZ ARAÇ KAYIŞ & TİTREŞİMSİZ KAMERA DÖNGÜSÜ (Hem 1 Hz gerçek GPS hem yüksek hız simülasyon için!)
   useEffect(() => {
@@ -560,7 +578,7 @@ export default function NavMapCanvas({
     }
 
     // Navigasyon kapalıysa canlı rota & araç katmanlarını temizle
-    if (!isNavigating || !telemetry) {
+    if (!isNavigating || (!isFreeDrive && !telemetry)) {
       [remGlowRef, remCaseRef, remCoreRef, passedLineRef, vehicleMarkerRef].forEach((r) => {
         if (r.current) {
           lGroup.removeLayer(r.current);
@@ -571,9 +589,9 @@ export default function NavMapCanvas({
       return;
     }
 
-    // 2. Kalıcı Kalan Rota (Neon Zümrüt Yeşili Şerit — yalnızca setLatLngs günceller!)
+    // 2. Kalıcı Kalan Rota (Neon Zümrüt Yeşili Şerit — Serbest Sürüşte çizilmez, reroute'ta anında yenilenir!)
     const remPts =
-      Array.isArray(telemetry.remainingPolyline) && telemetry.remainingPolyline.length >= 2
+      !isFreeDrive && Array.isArray(telemetry?.remainingPolyline) && telemetry.remainingPolyline.length >= 2
         ? telemetry.remainingPolyline
         : [];
     if (remPts.length >= 2) {
@@ -586,24 +604,53 @@ export default function NavMapCanvas({
         remCaseRef.current.setLatLngs(remPts);
         remCoreRef.current.setLatLngs(remPts);
       }
+    } else {
+      [remGlowRef, remCaseRef, remCoreRef].forEach((r) => {
+        if (r.current) {
+          lGroup.removeLayer(r.current);
+          r.current = null;
+        }
+      });
     }
 
-    // 3. Kalıcı Kat Edilen Rota İzi (Kehribar)
-    const passed = telemetry.passedPolyline || telemetry.traveledPolyline;
+    // 3. Kalıcı Kat Edilen Rota / Serbest Sürüş İzi (Gerçek GPS'te gerçek sürüş izi korunur!)
+    const passed =
+      (isFreeDrive || isRealGpsTracking) && Array.isArray(gpsDrivenTrail) && gpsDrivenTrail.length >= 2
+        ? gpsDrivenTrail
+        : isFreeDrive
+        ? []
+        : telemetry?.passedPolyline || telemetry?.traveledPolyline;
     if (Array.isArray(passed) && passed.length >= 2) {
+      const trailColor = isFreeDrive ? '#10b981' : '#f59e0b';
       if (!passedLineRef.current) {
-        passedLineRef.current = L.polyline(passed, { color: '#f59e0b', weight: 6.5, opacity: 0.92 }).addTo(lGroup);
+        passedLineRef.current = L.polyline(passed, { color: trailColor, weight: 6, opacity: 0.92 }).addTo(lGroup);
       } else {
+        passedLineRef.current.setStyle({ color: trailColor });
         passedLineRef.current.setLatLngs(passed);
       }
+    } else if (passedLineRef.current) {
+      lGroup.removeLayer(passedLineRef.current);
+      passedLineRef.current = null;
     }
 
     // 4. Hedef Koordinat & Yön Açısı
-    const rawPos = telemetry.position;
-    let targetLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-    let targetLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
+    const rawPos = telemetry?.position;
+    let targetLat = isFreeDrive
+      ? Number.isFinite(liveGpsPos?.lat)
+        ? liveGpsPos.lat
+        : fromPoint.lat
+      : Array.isArray(rawPos)
+      ? rawPos[0]
+      : rawPos?.lat;
+    let targetLng = isFreeDrive
+      ? Number.isFinite(liveGpsPos?.lng)
+        ? liveGpsPos.lng
+        : fromPoint.lng
+      : Array.isArray(rawPos)
+      ? rawPos[1]
+      : rawPos?.lng;
 
-    if (isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
+    if (!isFreeDrive && isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
       if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) {
         targetLat = liveGpsPos.lat;
         targetLng = liveGpsPos.lng;
@@ -619,7 +666,7 @@ export default function NavMapCanvas({
     }
 
     let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : smoothHeadingRef.current;
-    if (!Number.isFinite(liveGpsPos?.heading) && remPts.length >= 2 && Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
+    if (!isFreeDrive && !Number.isFinite(liveGpsPos?.heading) && remPts.length >= 2 && Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
       const lookIdx = Math.min(remPts.length - 1, 3);
       const nextPt = remPts[lookIdx] || remPts[1];
       if (nextPt) {
@@ -630,11 +677,11 @@ export default function NavMapCanvas({
     const shownCash =
       displayLiveCashTotal !== null && Number.isFinite(Number(displayLiveCashTotal))
         ? Number(displayLiveCashTotal)
-        : Number(telemetry.liveCashTotal) || 0;
+        : Number(telemetry?.liveCashTotal) || 0;
     const shownKm =
       displayDrivenKm !== null && Number.isFinite(Number(displayDrivenKm))
         ? Number(displayDrivenKm)
-        : Number(telemetry.currentKm) || 0;
+        : Number(telemetry?.currentKm) || 0;
     const pillText = `${Math.round(shownCash).toLocaleString('tr-TR')} ₺ · ${shownKm.toFixed(1).replace('.', ',')} km`;
 
     if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
@@ -726,6 +773,10 @@ export default function NavMapCanvas({
   }, [
     leafletReady,
     isNavigating,
+    isFreeDrive,
+    gpsDrivenTrail,
+    fromPoint.lat,
+    fromPoint.lng,
     isRealGpsTracking,
     displayLiveCashTotal,
     displayDrivenKm,
@@ -759,11 +810,23 @@ export default function NavMapCanvas({
   const handleToggleCameraMode = () => {
     setCameraMode((prev) => {
       const next = prev === 'chase3d' ? 'north2d' : 'chase3d';
+      const rawPos = telemetry?.position;
+      const curLat = isFreeDrive
+        ? Number.isFinite(liveGpsPos?.lat)
+          ? liveGpsPos.lat
+          : fromPoint.lat
+        : Array.isArray(rawPos)
+        ? rawPos[0]
+        : rawPos?.lat;
+      const curLng = isFreeDrive
+        ? Number.isFinite(liveGpsPos?.lng)
+          ? liveGpsPos.lng
+          : fromPoint.lng
+        : Array.isArray(rawPos)
+        ? rawPos[1]
+        : rawPos?.lng;
       if (next === 'chase3d') {
         if (!autoFollow && onToggleAutoFollow) onToggleAutoFollow();
-        const rawPos = telemetry?.position;
-        const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-        const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
         if (mapRef.current && Number.isFinite(curLat) && Number.isFinite(curLng)) {
           const ahead = offsetCoordAhead(curLat, curLng, smoothHeadingRef.current, 170);
           setSmoothHeadingDeg(smoothHeadingRef.current);
@@ -771,9 +834,6 @@ export default function NavMapCanvas({
         }
       } else if (mapRef.current) {
         setSmoothHeadingDeg(0);
-        const rawPos = telemetry?.position;
-        const curLat = Array.isArray(rawPos) ? rawPos[0] : rawPos?.lat;
-        const curLng = Array.isArray(rawPos) ? rawPos[1] : rawPos?.lng;
         if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
           mapRef.current.setView([curLat, curLng], 14, { animate: true, duration: 0.35 });
         }

@@ -20,7 +20,8 @@ import {
   Film,
   X,
   Clock,
-  Route
+  Route,
+  Compass
 } from 'lucide-react';
 
 // ============================================================================
@@ -248,6 +249,11 @@ function formatEtaClock(remainingMin) {
 // ANA CANLI NAVİGASYON HUD BİLEŞENİ (PRO COCKPIT ŞABLONU)
 // ============================================================================
 export default function LiveNavigationHud({
+  isFreeDrive = false,
+  isRerouting = false,
+  activeVehicleName = '',
+  freeDriveElapsedMin = 0,
+  freeDrivePerKmRate = 0,
   bannerStep,
   nextAfterNextStep,
   distanceToNextEventKm,
@@ -283,7 +289,7 @@ export default function LiveNavigationHud({
   const speedVal = Math.max(0, Math.round(Number(liveSpeedKmh) || 0));
   const isOverspeeding = speedVal > speedLimitKmh + 2;
   const etaClock = formatEtaClock(remainingMin);
-  const gantry = roadHud?.gantry;
+  const gantry = isFreeDrive ? null : roadHud?.gantry;
   const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
   const nextDistLabel =
     bannerStep && bannerStep.kind !== 'arrive' && Number.isFinite(distanceToNextEventKm)
@@ -307,66 +313,139 @@ export default function LiveNavigationHud({
 
   return (
     <>
-      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA TAM GENİŞLİKLİ ORTALI TABELA */}
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA (VEYA SERBEST SÜRÜŞ) | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA TAM GENİŞLİKLİ ORTALI TABELA */}
       <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
         <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* SOL BLOK: Geniş esnek alan (Hız 100+ olsa bile ASLA daralmaz!) */}
           <div className="pointer-events-auto flex flex-col gap-1.5 flex-1 min-w-0 max-w-[420px]">
-            {/* 1A. Birincil Manevra Kartı */}
-            <div
-              data-testid="live-maneuver-card"
-              className="rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden"
-            >
-              <div className="px-3 py-2 flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/35 text-white flex items-center justify-center shrink-0">
-                  <ManeuverArrowIcon step={bannerStep} className="w-6 h-6" />
+            {isFreeDrive ? (
+              /* 1A-SERBEST. Serbest Navigasyon Üst Kartı (Rota Olmadan Seçili Araçla Canlı Sürüş) */
+              <div
+                data-testid="live-freedrive-card"
+                className="rounded-2xl bg-[#0e1e38]/95 border border-emerald-400/35 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden"
+              >
+                <div className="px-3 py-2 flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center shrink-0">
+                    <Compass className="w-5 h-5" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-[9px] font-black uppercase tracking-wider shrink-0">
+                        Serbest Sürüş
+                      </span>
+                      {roadHud?.roadRef && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-600/80 text-white text-[9px] font-black shrink-0">
+                          {roadHud.roadRef}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-sm sm:text-base font-black text-white truncate mt-0.5 leading-tight">
+                      {roadHud?.roadName && roadHud.roadName !== 'Ana Yol'
+                        ? roadHud.roadName
+                        : 'Serbest Navigasyon'}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onToggleVoice}
+                    title={voiceEnabled ? 'Sesi Kapat' : 'Türkçe Sesli Bildirim'}
+                    className={`p-1.5 rounded-xl border transition shrink-0 ${
+                      voiceEnabled
+                        ? 'bg-emerald-600 border-emerald-400 text-white'
+                        : 'bg-slate-900/70 border-white/15 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
 
-                <div className="min-w-0 flex-1">
-                  <div className="text-xl sm:text-2xl font-black tabular-nums tracking-tight leading-none text-white">
-                    {nextDistLabel}
+                {/* Seçili Araç & Anlık km Maliyet Şeridi */}
+                <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-200/90">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isRealGpsTracking ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                      }`}
+                    />
+                    <span className="truncate text-white/95">
+                      {activeVehicleName || 'Seçili Araç'}
+                    </span>
                   </div>
-                  <div className="text-[11px] font-bold text-sky-200/90 truncate mt-0.5">
-                    {bannerStep?.title || 'Düz Devam Edin'}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onToggleVoice}
-                  title={voiceEnabled ? 'Sesi Kapat' : 'Türkçe Sesli Tarif'}
-                  className={`p-1.5 rounded-xl border transition shrink-0 ${
-                    voiceEnabled
-                      ? 'bg-emerald-600 border-emerald-400 text-white'
-                      : 'bg-slate-900/70 border-white/15 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-
-              {/* "sonra" Alt Şeridi */}
-              <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold text-sky-200/90">
-                {isRealGpsTracking && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black shrink-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    GPS
+                  <span className="text-[10px] font-black text-emerald-300 tabular-nums shrink-0">
+                    ~{(Number(freeDrivePerKmRate) || 0).toFixed(2).replace('.', ',')} ₺/km
                   </span>
-                )}
-                <span className="text-sky-300/80 shrink-0">sonra</span>
-                <ManeuverArrowIcon
-                  step={nextAfterNextStep || bannerStep}
-                  className="w-3.5 h-3.5 text-white shrink-0"
-                />
-                <span className="truncate text-white/90">
-                  {nextAfterNextStep?.roadOrLine ||
-                    nextAfterNextStep?.title ||
-                    bannerStep?.roadOrLine ||
-                    roadHud?.roadName ||
-                    'Ana Yol'}
-                </span>
+                </div>
               </div>
-            </div>
+            ) : (
+              /* 1A. Birincil Manevra Kartı */
+              <div
+                data-testid="live-maneuver-card"
+                className="rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden"
+              >
+                <div className="px-3 py-2 flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/20 border border-sky-400/35 text-white flex items-center justify-center shrink-0">
+                    <ManeuverArrowIcon step={bannerStep} className="w-6 h-6" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xl sm:text-2xl font-black tabular-nums tracking-tight leading-none text-white">
+                      {nextDistLabel}
+                    </div>
+                    <div className="text-[11px] font-bold text-sky-200/90 truncate mt-0.5">
+                      {bannerStep?.title || 'Düz Devam Edin'}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onToggleVoice}
+                    title={voiceEnabled ? 'Sesi Kapat' : 'Türkçe Sesli Tarif'}
+                    className={`p-1.5 rounded-xl border transition shrink-0 ${
+                      voiceEnabled
+                        ? 'bg-emerald-600 border-emerald-400 text-white'
+                        : 'bg-slate-900/70 border-white/15 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+
+                {/* "sonra" Alt Şeridi */}
+                <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold text-sky-200/90">
+                  {isRealGpsTracking && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      GPS
+                    </span>
+                  )}
+                  <span className="text-sky-300/80 shrink-0">sonra</span>
+                  <ManeuverArrowIcon
+                    step={nextAfterNextStep || bannerStep}
+                    className="w-3.5 h-3.5 text-white shrink-0"
+                  />
+                  <span className="truncate text-white/90">
+                    {nextAfterNextStep?.roadOrLine ||
+                      nextAfterNextStep?.title ||
+                      bannerStep?.roadOrLine ||
+                      roadHud?.roadName ||
+                      'Ana Yol'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Rota Dışına Çıkıldığında Anlık Yeniden Rota Çizimi Göstergesi */}
+            {!isFreeDrive && isRerouting && (
+              <div
+                data-testid="live-rerouting-pill"
+                className="px-3 py-1.5 rounded-xl bg-sky-600/95 border border-sky-300/60 text-white text-[11px] font-black flex items-center gap-2 shadow-lg backdrop-blur-md w-fit"
+              >
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Hedefe yeni rota çiziliyor...</span>
+              </div>
+            )}
           </div>
 
           {/* SAĞ BLOK: Kompakt & Sabit Genişlikli Hız Göstergesi + Hız Sınırı (100+ hızda sol bandı DARALTMAZ!) */}
@@ -508,176 +587,238 @@ export default function LiveNavigationHud({
         )}
       </div>
 
-      {/* 2. ALT CAM TAKSİMETRE HUD'U (ŞABLON TASARIMI + GERÇEK GPS'TE SADE, SİMÜLASYONDA TAM KONTROL) */}
+      {/* 2. ALT CAM TAKSİMETRE HUD'U (SERBEST SÜRÜŞTE SADE TAKSİMETRE · ROTADA TAM PRO COCKPIT) */}
       <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
         <div
           data-testid="live-bottom-hud"
-          className={`rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl ${
-            isRealGpsTracking ? 'px-4 py-3 space-y-2.5' : 'px-4 py-3 space-y-2.5'
-          }`}
+          className="rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-4 py-3 space-y-2.5"
         >
-          {/* Üst Yol Çizelge Doğrusu (Yeşil → Sarı Şablon Çubuğu) */}
-          <div className="relative flex items-center">
-            <div
-              className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
-              role="progressbar"
-              aria-label="Yol Çizelge Doğrusu"
-              aria-valuenow={Math.round(Number(progressPct) || 0)}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-400 transition-all duration-300"
-                style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
-              />
-            </div>
-
-            {!isRealGpsTracking && (
-              <input
-                type="range"
-                min="0"
-                max={Math.max(0.1, Number(totalDistanceKm) || 1)}
-                step="0.1"
-                value={currentKm}
-                onChange={(e) => onScrubKm(Number(e.target.value))}
-                aria-label="Rota İlerleme Kaydırıcısı"
-                className="absolute inset-0 w-full h-4 -top-1 opacity-0 cursor-pointer"
-              />
-            )}
-          </div>
-
-          {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre | Çıkış X */}
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
-                {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2
-                })}{' '}
-                ₺
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
-                <span className="text-slate-300">Gerçekleşen</span>
-                <span className="text-slate-400">
-                  Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
-                </span>
-                {isRealGpsTracking && (
+          {isFreeDrive ? (
+            /* SERBEST NAVİGASYON ALT TAKSİMETRE ÇUBUĞU (ROTA OLMADAN CANLI MALİYET & KM) */
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
+                  {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2
+                  })}{' '}
+                  ₺
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
+                  <span className="text-slate-300">
+                    Yakıt: <b className="text-emerald-300">{Math.round(Number(liveFuelCost) || 0)} ₺</b>
+                  </span>
+                  {Number(liveTollAndOtherCost) > 0 && (
+                    <span className="text-amber-300">
+                      Gişe: <b>{Math.round(Number(liveTollAndOtherCost) || 0)} ₺</b>
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={onToggleRealGps}
-                    title="Canlı GPS Takibini Durdur"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                    title={isRealGpsTracking ? 'Canlı GPS Takibini Durdur' : 'Canlı GPS Bağla'}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[9px] font-black text-white transition ${
+                      isRealGpsTracking
+                        ? 'bg-emerald-600/90 hover:bg-emerald-500 border-emerald-400/70'
+                        : 'bg-sky-600/90 hover:bg-sky-500 border-sky-400/70'
+                    }`}
                   >
                     <LocateFixed className="w-2.5 h-2.5" />
-                    GPS Aktif
+                    {isRealGpsTracking ? 'GPS Aktif' : 'GPS Bağla'}
                   </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="text-right">
+                  <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
+                    <Compass className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>{formatDistTr(Number(effectiveDrivenKm) || 0)}</span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] font-bold text-slate-300 tabular-nums">
+                    <Clock className="w-3 h-3 text-slate-400" />
+                    <span>{freeDriveElapsedMin === 0 ? '<1 dk' : formatDurationTr(freeDriveElapsedMin)}</span>
+                    <span className="text-emerald-300/90">· Serbest</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onStopNavigation}
+                  title="Serbest Navigasyonu Bitir"
+                  aria-label="Bitir"
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Üst Yol Çizelge Doğrusu (Yeşil → Sarı Şablon Çubuğu) */}
+              <div className="relative flex items-center">
+                <div
+                  className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
+                  role="progressbar"
+                  aria-label="Yol Çizelge Doğrusu"
+                  aria-valuenow={Math.round(Number(progressPct) || 0)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-400 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
+                  />
+                </div>
+
+                {!isRealGpsTracking && (
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max(0.1, Number(totalDistanceKm) || 1)}
+                    step="0.1"
+                    value={currentKm}
+                    onChange={(e) => onScrubKm(Number(e.target.value))}
+                    aria-label="Rota İlerleme Kaydırıcısı"
+                    className="absolute inset-0 w-full h-4 -top-1 opacity-0 cursor-pointer"
+                  />
                 )}
               </div>
-            </div>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <div className="text-right">
-                <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
-                  <Route className="w-4 h-4 text-slate-400 shrink-0" />
-                  <span>{formatDistTr(Number(remainingKm) || 0)}</span>
+              {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre | Çıkış X */}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
+                    {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}{' '}
+                    ₺
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
+                    <span className="text-slate-300">Gerçekleşen</span>
+                    <span className="text-slate-400">
+                      Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
+                    </span>
+                    {isRealGpsTracking && (
+                      <button
+                        type="button"
+                        onClick={onToggleRealGps}
+                        title="Canlı GPS Takibini Durdur"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                      >
+                        <LocateFixed className="w-2.5 h-2.5" />
+                        GPS Aktif
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="mt-1 flex items-center justify-end gap-2 text-[11px] font-bold text-slate-300 tabular-nums">
-                  <span className="inline-flex items-center gap-1" title="Tahmini Varış Saati">
-                    <Clock className="w-3 h-3 text-slate-400" />
-                    {etaClock}
-                  </span>
-                  <span className="text-sky-300">{formatDurationTr(Number(remainingMin) || 0)}</span>
-                  <span className="hidden sm:inline text-orange-300/90" title="Gerçek Gidilen Mesafe">
-                    · {formatDistTr(Number(effectiveDrivenKm) || 0)}
-                  </span>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="text-right">
+                    <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
+                      <Route className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>{formatDistTr(Number(remainingKm) || 0)}</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-end gap-2 text-[11px] font-bold text-slate-300 tabular-nums">
+                      <span className="inline-flex items-center gap-1" title="Tahmini Varış Saati">
+                        <Clock className="w-3 h-3 text-slate-400" />
+                        {etaClock}
+                      </span>
+                      <span className="text-sky-300">{formatDurationTr(Number(remainingMin) || 0)}</span>
+                      <span className="hidden sm:inline text-orange-300/90" title="Gerçek Gidilen Mesafe">
+                        · {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onStopNavigation}
+                    title="Navigasyonu Bitir"
+                    aria-label="Bitir"
+                    className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={onStopNavigation}
-                title="Navigasyonu Bitir"
-                aria-label="Bitir"
-                className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
+              {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
+              {!isRealGpsTracking && (
+                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                      Yakıt:{' '}
+                      <b className="text-emerald-400">
+                        {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
+                      </b>
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                      Gişe/Bilet:{' '}
+                      <b className="text-amber-400">
+                        {Math.round(Number(liveTollAndOtherCost) || 0).toLocaleString('tr-TR')} ₺
+                      </b>
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300">
+                      Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                    </span>
+                  </div>
 
-          {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
-          {!isRealGpsTracking && (
-            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
-                  Yakıt:{' '}
-                  <b className="text-emerald-400">
-                    {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
-                  </b>
-                </span>
-                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
-                  Gişe/Bilet:{' '}
-                  <b className="text-amber-400">
-                    {Math.round(Number(liveTollAndOtherCost) || 0).toLocaleString('tr-TR')} ₺
-                  </b>
-                </span>
-                <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300">
-                  Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
-                </span>
-              </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onToggleSimulate}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                        isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      {isSimulating ? 'Duraklat' : 'Sür'}
+                    </button>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onToggleSimulate}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
-                    isSimulating ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
-                  }`}
-                >
-                  {isSimulating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  {isSimulating ? 'Duraklat' : 'Sür'}
-                </button>
+                    <button
+                      type="button"
+                      onClick={onToggleRealGps}
+                      className="px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border bg-slate-900 border-slate-700 text-sky-400 hover:border-sky-400"
+                    >
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      Gerçek GPS
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={onToggleRealGps}
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1 border bg-slate-900 border-slate-700 text-sky-400 hover:border-sky-400"
-                >
-                  <LocateFixed className="w-3.5 h-3.5" />
-                  Gerçek GPS
-                </button>
+                    <select
+                      value={simSpeed}
+                      onChange={(e) => onChangeSimSpeed(Number(e.target.value))}
+                      aria-label="Simülasyon Hızı"
+                      className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
+                    >
+                      <option value={1}>1x</option>
+                      <option value={10}>10x</option>
+                      <option value={30}>30x</option>
+                      <option value={80}>80x</option>
+                    </select>
 
-                <select
-                  value={simSpeed}
-                  onChange={(e) => onChangeSimSpeed(Number(e.target.value))}
-                  aria-label="Simülasyon Hızı"
-                  className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-slate-200 outline-none"
-                >
-                  <option value={1}>1x</option>
-                  <option value={10}>10x</option>
-                  <option value={30}>30x</option>
-                  <option value={80}>80x</option>
-                </select>
+                    <button
+                      type="button"
+                      onClick={onResetSim}
+                      title="Sıfırla"
+                      className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={onResetSim}
-                  title="Sıfırla"
-                  className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onOpenAnimModal}
-                  title="Animasyon / GIF"
-                  className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
-                >
-                  <Film className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={onOpenAnimModal}
+                      title="Animasyon / GIF"
+                      className="p-1.5 rounded-xl bg-orange-600/20 border border-orange-500/40 text-orange-400 hover:bg-orange-600 hover:text-white"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
