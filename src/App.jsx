@@ -278,7 +278,9 @@ export default function App() {
   const [mapStyle, setMapStyle] = useState('street'); // 'street' | 'dark' | 'satellite' — varsayılan net Yol Haritası (iPhone siyah ekran sıfır!)
   const [activeTab, setActiveTab] = useState('route'); // 'route' | 'alternatif' | 'saved' | 'garage' | 'addresses' | 'prices'
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [routePanelStage, setRoutePanelStage] = useState('home'); // 'home' (Kırmızı+Harita) | 'search' (Sarı: Nereden/Nereye) | 'details' (Yeşil: Tam Menü)
+  const [routePanelStage, setRoutePanelStage] = useState('home'); // 'home' (Kırmızı+Harita) | 'search' (Sarı: Nereden/Nereye + Favoriler) | 'details' (Yeşil: Tam Menü)
+  const [isDestinationEmpty, setIsDestinationEmpty] = useState(true); // Rota'ya basınca hedef boş başlar
+  const [favPickTarget, setFavPickTarget] = useState('to'); // 'to' (Hedef B) | 'from' (Başlangıç A)
 
   // KALKIŞ & VARIŞ KONUMLARI (SOKAK / CADDE SEVİYESİNDEN BAŞLAR)
   const [fromPoint, setFromPoint] = useState({
@@ -2155,6 +2157,7 @@ export default function App() {
         showToast('ok', `Kalkış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
       } else {
         setToPoint(nextPt);
+        setIsDestinationEmpty(false);
         setRoutePanelStage('details');
         setSidebarOpen(true);
         showToast('ok', `Varış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
@@ -2218,6 +2221,7 @@ export default function App() {
         showToast('ok', `Haritadan Kalkış (A) eklendi: ${droppedPin.label || pt.neighborhood}`);
       } else if (role === 'to') {
         setToPoint(pt);
+        setIsDestinationEmpty(false);
         setActiveTab('route');
         setRoutePanelStage('details');
         setSidebarOpen(true);
@@ -2280,6 +2284,7 @@ export default function App() {
   const handleSwapEndpoints = () => {
     setFromPoint(toPoint);
     setToPoint(fromPoint);
+    setIsDestinationEmpty(false);
   };
 
   // SERBEST NAVİGASYON (Rota olmadan seçili araçla canlı GPS sürüş, anlık maliyet, gişe ve hız limiti!)
@@ -2554,6 +2559,7 @@ export default function App() {
     setFromPoint({ ...rt.from });
     setToPoint({ ...rt.to });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
+    setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
     showToast('ok', `"${rt.name}" yüklendi.`);
@@ -2563,6 +2569,7 @@ export default function App() {
     setFromPoint({ ...rt.to });
     setToPoint({ ...rt.from });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
+    setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
     showToast('ok', `"${rt.name}" dönüş yönünde yüklendi.`);
@@ -2620,6 +2627,7 @@ export default function App() {
     if (!addrFrom?.point || !addrTo?.point) return;
     setFromPoint({ ...addrFrom.point });
     setToPoint({ ...addrTo.point });
+    setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
     showToast('ok', `"${label || `${addrFrom.name} → ${addrTo.name}`}" rotası yüklendi.`);
@@ -2954,11 +2962,21 @@ export default function App() {
                     if (t.id === 'route') {
                       if (activeTab !== 'route') {
                         setActiveTab('route');
-                        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
+                        if (routePanelStage === 'home') {
+                          setIsDestinationEmpty(true);
+                          setFavPickTarget('to');
+                          setRoutePanelStage('search');
+                        }
                       } else if (routePanelStage === 'home') {
+                        setIsDestinationEmpty(true);
+                        setFavPickTarget('to');
                         setRoutePanelStage('search');
                       } else if (routePanelStage === 'search') {
-                        setRoutePanelStage('details');
+                        if (!isDestinationEmpty) {
+                          setRoutePanelStage('details');
+                        } else {
+                          setRoutePanelStage('home');
+                        }
                       } else {
                         setRoutePanelStage('home');
                       }
@@ -3002,53 +3020,73 @@ export default function App() {
                   : 'p-3.5 space-y-2.5 overflow-visible'
               }
             >
-              {/* SEKME 1: ROTA — AŞAMA 1 (SARI: NEREDEN / NEREYE) → AŞAMA 2 (YEŞİL: TÜM ROTA, TRAFİK & MALİYET) */}
+              {/* SEKME 1: ROTA — AŞAMA 1 (SARI: NEREDEN / BOŞ HEDEF + FAVORİLER & KAYITLI ROTALAR) → AŞAMA 2 (YEŞİL: TÜM ROTA, TRAFİK & MALİYET) */}
               {activeTab === 'route' && (
                 <>
                   <div data-testid="route-stage-yellow" className="space-y-2 relative">
-                    <PlaceInput
-                      key="place-from"
-                      side="from"
-                      point={fromPoint}
-                      valueLabel={fromLabel}
-                      placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
-                      darkMode={darkMode}
-                      isPickActive={pickMode === 'from'}
-                      onSelectPlace={(loc) => setFromPoint(loc)}
-                      onRequestMapPick={(s) => {
-                        setPickMode((prev) => {
-                          const next = prev === s ? null : s;
-                          if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
-                            setSidebarOpen(false);
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <PlaceInput
+                          key="place-from"
+                          side="from"
+                          point={fromPoint}
+                          valueLabel={fromLabel}
+                          placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
+                          darkMode={darkMode}
+                          isPickActive={pickMode === 'from'}
+                          onSelectPlace={(loc) => setFromPoint(loc)}
+                          onRequestMapPick={(s) => {
+                            setPickMode((prev) => {
+                              const next = prev === s ? null : s;
+                              if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
+                                setSidebarOpen(false);
+                              }
+                              return next;
+                            });
+                          }}
+                          onGpsDetected={(_s, res) =>
+                            showToast(
+                              'ok',
+                              `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
+                            )
                           }
-                          return next;
-                        });
-                      }}
-                      onGpsDetected={(_s, res) =>
-                        showToast(
-                          'ok',
-                          `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
-                        )
-                      }
-                      onGpsFallbackNeeded={(_s, reason) => {
-                        setPickMode('from');
-                        if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
-                        showToast('warn', `${reason} Haritaya dokunarak kalkış sokağını seçebilirsiniz.`);
-                      }}
-                    />
+                          onGpsFallbackNeeded={(_s, reason) => {
+                            setPickMode('from');
+                            if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
+                            showToast('warn', `${reason} Haritaya dokunarak kalkış sokağını seçebilirsiniz.`);
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="origin-fav-toggle-btn"
+                        onClick={() => setFavPickTarget((t) => (t === 'from' ? 'to' : 'from'))}
+                        title="Başlangıç (A) noktasını alttaki favori adreslerden seç"
+                        className={`p-2.5 rounded-xl border transition shrink-0 ${
+                          favPickTarget === 'from'
+                            ? 'bg-emerald-600 border-emerald-400 text-white shadow'
+                            : darkMode
+                            ? 'bg-slate-950 border-slate-800 hover:border-amber-500/60 text-amber-400'
+                            : 'bg-slate-50 border-slate-200 hover:border-amber-400 text-amber-600'
+                        }`}
+                      >
+                        <Star className={`w-4 h-4 ${favPickTarget === 'from' ? 'fill-white' : 'fill-amber-400/30'}`} />
+                      </button>
+                    </div>
 
                     <div className="flex items-center gap-2">
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <PlaceInput
                           key="place-to"
                           side="to"
                           point={toPoint}
-                          valueLabel={toLabel}
-                          placeholder="Nereye? (Cadde, sokak, mahalle, yer...)"
+                          valueLabel={isDestinationEmpty ? '' : toLabel}
+                          placeholder="Nereye? (Yazın, haritadan veya alttaki favorilerden seçin...)"
                           darkMode={darkMode}
                           isPickActive={pickMode === 'to'}
                           onSelectPlace={(loc) => {
                             setToPoint(loc);
+                            setIsDestinationEmpty(false);
                             setRoutePanelStage('details');
                           }}
                           onRequestMapPick={(s) => {
@@ -3061,6 +3099,7 @@ export default function App() {
                             });
                           }}
                           onGpsDetected={(_s, res) => {
+                            setIsDestinationEmpty(false);
                             setRoutePanelStage('details');
                             showToast(
                               'ok',
@@ -3089,41 +3128,14 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* AŞAMA 1 (SARI) ALT ÇUBUĞU: HARİTAYA DÖN / YEŞİL DETAYLARA İLERLE */}
-                  {routePanelStage === 'search' && (
-                    <div data-testid="route-search-actions" className="flex items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        data-testid="route-back-home-btn"
-                        onClick={() => setRoutePanelStage('home')}
-                        className={`px-3 py-2 rounded-xl border text-[11px] font-extrabold shrink-0 transition ${
-                          darkMode
-                            ? 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
-                            : 'bg-slate-100 border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        Harita
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="route-stage-continue-btn"
-                        onClick={() => setRoutePanelStage('details')}
-                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-md transition"
-                      >
-                        <Route className="w-3.5 h-3.5" />
-                        <span>Rotayı Gör &amp; İlerle ({formatDistTr(calculationResult.totalRawKm)})</span>
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-
-                  {/* AŞAMA 2 (YEŞİL): TÜM ROTA ALTERNATİFLERİ, TRAFİK, ARAÇ, MODLAR & CANLI NAVİGASYON */}
-                  {routePanelStage === 'details' && (
-                    <div data-testid="route-stage-green" className="space-y-3.5">
-                      {/* Kademeli Geri Daraltma Şeridi */}
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="font-bold opacity-65">Rota &amp; Maliyet Seçenekleri</span>
-                        <div className="flex items-center gap-1">
+                  {/* KAYITLI ROTALAR & FAVORİ ADRESLER (ROTA'YA BASINCA HEMEN GELİR — BAŞLANGIÇ VEYA HEDEF SEÇİMİ) */}
+                  <div data-testid="route-favorites-bar" className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-bold opacity-70 truncate">
+                        {routePanelStage === 'details' ? 'Rota & Maliyet Seçenekleri' : 'Favoriler & Hazır Rotalar'}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {routePanelStage === 'details' && (
                           <button
                             type="button"
                             onClick={() => setRoutePanelStage('search')}
@@ -3135,81 +3147,172 @@ export default function App() {
                           >
                             Sadece Adres
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setRoutePanelStage('home')}
-                            className={`px-2 py-0.5 rounded-lg border font-extrabold transition ${
-                              darkMode
-                                ? 'bg-slate-950 border-slate-800 text-emerald-400 hover:border-emerald-500'
-                                : 'bg-slate-100 border-slate-200 text-emerald-700'
-                            }`}
-                          >
-                            Harita
-                          </button>
-                        </div>
-                      </div>
-
-                {/* KAYITLI ROTALAR & FAVORİ ADRESLER HAZIR ŞERİDİ */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {savedRoutes.slice(0, 6).map((rt) => (
-                    <button
-                      key={rt.id}
-                      type="button"
-                      onClick={() => handleLoadSavedRoute(rt)}
-                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition ${
-                        darkMode
-                          ? 'bg-slate-950/90 border-slate-800 hover:border-emerald-500/60 text-slate-200'
-                          : 'bg-slate-50 border-slate-200 hover:border-emerald-500 text-slate-800'
-                      }`}
-                    >
-                      <span className={`w-5 h-5 rounded-lg flex items-center justify-center ${getRouteIconBadgeClass(rt.icon)}`}>
-                        <RouteIconGlyph iconId={rt.icon} className="w-3 h-3" />
-                      </span>
-                      <span className="max-w-[100px] truncate">{rt.name}</span>
-                    </button>
-                  ))}
-
-                  {/* Favori Adreslerden Tek Tıkla Hazır Rota Çipleri */}
-                  {savedAddresses
-                    .filter((a) => a.isFavorite && a.id !== 'addr_home' && a.id !== 'addr_work')
-                    .map((fav) => {
-                      const homeAddr = savedAddresses.find((a) => a.id === 'addr_home');
-                      return (
+                        )}
                         <button
-                          key={`fav_chip_${fav.id}`}
                           type="button"
-                          onClick={() => {
-                            if (homeAddr?.point) {
-                              setFromPoint({ ...homeAddr.point });
-                            }
-                            setToPoint({ ...fav.point });
-                            showToast('ok', `Favori adres "${fav.name}" varış olarak yüklendi.`);
-                          }}
-                          title={`Ev → ${fav.name}`}
-                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition ${
+                          data-testid="route-back-home-btn"
+                          onClick={() => setRoutePanelStage('home')}
+                          className={`px-2 py-0.5 rounded-lg border font-extrabold transition ${
                             darkMode
-                              ? 'bg-amber-950/30 border-amber-500/35 hover:border-amber-400 text-amber-200'
-                              : 'bg-amber-50 border-amber-200 hover:border-amber-400 text-amber-900'
+                              ? 'bg-slate-950 border-slate-800 text-emerald-400 hover:border-emerald-500'
+                              : 'bg-slate-100 border-slate-200 text-emerald-700'
                           }`}
                         >
-                          <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
-                          <span className="max-w-[100px] truncate">Ev → {fav.name}</span>
+                          Harita
                         </button>
-                      );
-                    })}
+                      </div>
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('saved')}
-                    className={`px-2.5 py-1.5 rounded-xl border border-dashed text-[11px] font-bold flex items-center gap-1 shrink-0 transition ${
-                      darkMode
-                        ? 'border-slate-700 text-emerald-400 hover:border-emerald-500'
-                        : 'border-slate-300 text-emerald-700 hover:border-emerald-500'
-                    }`}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Kaydet ({savedRoutes.length}/10)
-                  </button>
-                </div>
+                    {/* 1. Satır: Hazır Kayıtlı Rotalar (Ev → İş, Kadıköy → Beşiktaş vb.) */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {savedRoutes.slice(0, 6).map((rt) => (
+                        <button
+                          key={rt.id}
+                          type="button"
+                          onClick={() => handleLoadSavedRoute(rt)}
+                          className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition ${
+                            darkMode
+                              ? 'bg-slate-950/90 border-slate-800 hover:border-emerald-500/60 text-slate-200'
+                              : 'bg-slate-50 border-slate-200 hover:border-emerald-500 text-slate-800'
+                          }`}
+                        >
+                          <span className={`w-5 h-5 rounded-lg flex items-center justify-center ${getRouteIconBadgeClass(rt.icon)}`}>
+                            <RouteIconGlyph iconId={rt.icon} className="w-3 h-3" />
+                          </span>
+                          <span className="max-w-[100px] truncate">{rt.name}</span>
+                        </button>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('saved')}
+                        className={`px-2.5 py-1.5 rounded-xl border border-dashed text-[11px] font-bold flex items-center gap-1 shrink-0 transition ${
+                          darkMode
+                            ? 'border-slate-700 text-emerald-400 hover:border-emerald-500'
+                            : 'border-slate-300 text-emerald-700 hover:border-emerald-500'
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Kaydet ({savedRoutes.length}/10)
+                      </button>
+                    </div>
+
+                    {/* 2. Satır: Favori Adresler — Tek Tıkla Başlangıç (A) veya Hedef (B) Seçimi! */}
+                    {savedAddresses.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                          <span className="font-bold opacity-70 flex items-center gap-1">
+                            <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                            Favori Adresten Seç:
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid="fav-target-from"
+                              onClick={() => setFavPickTarget('from')}
+                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-black transition ${
+                                favPickTarget === 'from'
+                                  ? 'bg-emerald-600 border-emerald-400 text-white'
+                                  : darkMode
+                                  ? 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                                  : 'bg-slate-100 border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              Başlangıç (A)
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="fav-target-to"
+                              onClick={() => setFavPickTarget('to')}
+                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-black transition ${
+                                favPickTarget === 'to'
+                                  ? 'bg-rose-600 border-rose-400 text-white'
+                                  : darkMode
+                                  ? 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                                  : 'bg-slate-100 border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              Hedef (B)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                          {savedAddresses.map((addr) => (
+                            <button
+                              key={`quick_addr_${addr.id}`}
+                              type="button"
+                              data-testid={`fav-addr-chip-${addr.id}`}
+                              onClick={() => {
+                                if (!addr?.point) return;
+                                if (favPickTarget === 'from') {
+                                  setFromPoint({ ...addr.point });
+                                  setFavPickTarget('to');
+                                  showToast('ok', `Başlangıç (A) favoriden seçildi: ${addr.name}`);
+                                } else {
+                                  setToPoint({ ...addr.point });
+                                  setIsDestinationEmpty(false);
+                                  setRoutePanelStage('details');
+                                  showToast('ok', `Hedef (B) favoriden seçildi: ${addr.name}`);
+                                }
+                              }}
+                              title={
+                                favPickTarget === 'from'
+                                  ? `Başlangıç (A) yap: ${addr.name}`
+                                  : `Hedef (B) yap: ${addr.name}`
+                              }
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition ${
+                                favPickTarget === 'from'
+                                  ? darkMode
+                                    ? 'bg-emerald-950/35 border-emerald-500/40 hover:border-emerald-400 text-emerald-200'
+                                    : 'bg-emerald-50 border-emerald-200 hover:border-emerald-400 text-emerald-900'
+                                  : darkMode
+                                  ? 'bg-amber-950/30 border-amber-500/35 hover:border-amber-400 text-amber-200'
+                                  : 'bg-amber-50 border-amber-200 hover:border-amber-400 text-amber-900'
+                              }`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  favPickTarget === 'from' ? 'bg-emerald-400' : 'bg-rose-400'
+                                }`}
+                              />
+                              <span className="max-w-[115px] truncate">{addr.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AŞAMA 1 (SARI) ALT ÇUBUĞU: YEŞİL DETAYLARA İLERLE (Hedef seçilince aktif!) */}
+                  {routePanelStage === 'search' && (
+                    <div data-testid="route-search-actions" className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="route-stage-continue-btn"
+                        disabled={isDestinationEmpty}
+                        onClick={() => setRoutePanelStage('details')}
+                        className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md transition ${
+                          isDestinationEmpty
+                            ? darkMode
+                              ? 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed'
+                              : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        }`}
+                      >
+                        <Route className="w-3.5 h-3.5" />
+                        <span>
+                          {isDestinationEmpty
+                            ? 'Hedef yazın, haritadan veya favorilerden seçin'
+                            : `Rotayı Gör & İlerle (${formatDistTr(calculationResult.totalRawKm)})`}
+                        </span>
+                        {!isDestinationEmpty && <ChevronRight className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* AŞAMA 2 (YEŞİL): TÜM ROTA ALTERNATİFLERİ, TRAFİK, ARAÇ, MODLAR & CANLI NAVİGASYON */}
+                  {routePanelStage === 'details' && (
+                    <div data-testid="route-stage-green" className="space-y-3.5">
 
                 {/* AKTİF ARAÇ SEÇİCİ ŞERİT */}
                 <div
@@ -3690,6 +3793,7 @@ export default function App() {
                   if (trip?.fromPoint && trip?.toPoint) {
                     setFromPoint({ ...trip.fromPoint });
                     setToPoint({ ...trip.toPoint });
+                    setIsDestinationEmpty(false);
                     setActiveTab('route');
                     setRoutePanelStage('details');
                     showToast('ok', 'Geçmiş yolculuk rotası tekrar yüklendi.');
@@ -3717,6 +3821,7 @@ export default function App() {
                 }}
                 onUseAsDestination={(addr) => {
                   setToPoint({ ...addr.point });
+                  setIsDestinationEmpty(false);
                   setActiveTab('route');
                   setRoutePanelStage('details');
                   showToast('ok', `Varış: "${addr.name}" ayarlandı.`);
