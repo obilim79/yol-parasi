@@ -276,8 +276,9 @@ function NavStepIcon({ step, className = 'w-6 h-6' }) {
 export default function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [mapStyle, setMapStyle] = useState('street'); // 'street' | 'dark' | 'satellite' — varsayılan net Yol Haritası (iPhone siyah ekran sıfır!)
-  const [activeTab, setActiveTab] = useState('route'); // 'route' | 'saved' | 'garage' | 'prices'
+  const [activeTab, setActiveTab] = useState('route'); // 'route' | 'alternatif' | 'saved' | 'garage' | 'addresses' | 'prices'
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [routePanelStage, setRoutePanelStage] = useState('home'); // 'home' (Kırmızı+Harita) | 'search' (Sarı: Nereden/Nereye) | 'details' (Yeşil: Tam Menü)
 
   // KALKIŞ & VARIŞ KONUMLARI (SOKAK / CADDE SEVİYESİNDEN BAŞLAR)
   const [fromPoint, setFromPoint] = useState({
@@ -2149,10 +2150,12 @@ export default function App() {
       };
       if (side === 'from') {
         setFromPoint(nextPt);
+        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
         setSidebarOpen(true);
         showToast('ok', `Kalkış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
       } else {
         setToPoint(nextPt);
+        setRoutePanelStage('details');
         setSidebarOpen(true);
         showToast('ok', `Varış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
       }
@@ -2210,11 +2213,13 @@ export default function App() {
       if (role === 'from') {
         setFromPoint(pt);
         setActiveTab('route');
+        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
         setSidebarOpen(true);
         showToast('ok', `Haritadan Kalkış (A) eklendi: ${droppedPin.label || pt.neighborhood}`);
       } else if (role === 'to') {
         setToPoint(pt);
         setActiveTab('route');
+        setRoutePanelStage('details');
         setSidebarOpen(true);
         showToast('ok', `Haritadan Hedef (B) eklendi: ${droppedPin.label || pt.neighborhood}`);
       } else if (role === 'favorite') {
@@ -2550,6 +2555,7 @@ export default function App() {
     setToPoint({ ...rt.to });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
     setActiveTab('route');
+    setRoutePanelStage('details');
     showToast('ok', `"${rt.name}" yüklendi.`);
   };
 
@@ -2558,6 +2564,7 @@ export default function App() {
     setToPoint({ ...rt.from });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
     setActiveTab('route');
+    setRoutePanelStage('details');
     showToast('ok', `"${rt.name}" dönüş yönünde yüklendi.`);
   };
 
@@ -2614,6 +2621,7 @@ export default function App() {
     setFromPoint({ ...addrFrom.point });
     setToPoint({ ...addrTo.point });
     setActiveTab('route');
+    setRoutePanelStage('details');
     showToast('ok', `"${label || `${addrFrom.name} → ${addrTo.name}`}" rotası yüklendi.`);
   };
 
@@ -2725,6 +2733,11 @@ export default function App() {
     return <Car className="w-4 h-4 text-emerald-400 shrink-0" />;
   };
 
+  // KADEMELİ MENÜ MODLARI: Kırmızı (Açılış: Sadece Üst Menü + Harita) -> Sarı (Rota Seçimi) -> Yeşil (Tam Rota/Maliyet)
+  const isCompactHomeMode = activeTab === 'route' && routePanelStage === 'home';
+  const isCompactSearchMode = activeTab === 'route' && routePanelStage === 'search';
+  const isFullHeightPanel = !isCompactHomeMode && !isCompactSearchMode;
+
   return (
     <div className={`w-screen h-screen overflow-hidden relative font-sans ${darkMode ? 'text-slate-100' : 'text-slate-900'}`}>
       {/* 1. TAM EKRAN GERÇEK HARİTA (iOS/Android/Masaüstü SIFIR SİYAH EKRAN) */}
@@ -2821,10 +2834,14 @@ export default function App() {
         </button>
       )}
 
-      {/* 2. SADE YÜZEN SOL NAVİGASYON PANELİ */}
+      {/* 2. KADEMELİ YÜZEN ÜST/SOL NAVİGASYON PANELİ (Kırmızı Açılış -> Sarı Rota Seçimi -> Yeşil Tam Menü) */}
       {sidebarOpen && (
         <aside
-          className={`fixed top-3 left-3 bottom-3 w-[calc(100vw-24px)] sm:w-[412px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col overflow-hidden ${panelBg}`}
+          data-testid="main-nav-aside"
+          data-stage={activeTab === 'route' ? routePanelStage : activeTab}
+          className={`fixed top-3 left-3 w-[calc(100vw-24px)] sm:w-[412px] z-[900] rounded-3xl border shadow-2xl backdrop-blur-xl flex flex-col transition-all duration-200 ${
+            isFullHeightPanel ? 'bottom-3 overflow-hidden' : 'overflow-visible'
+          } ${panelBg}`}
         >
           {/* ÜST BAŞLIK */}
           <header
@@ -2901,10 +2918,15 @@ export default function App() {
             </div>
           </header>
 
-          {/* 6 SADE SEKME: ROTA · ALTERNATİF · ROTALAR · GARAJIM · ADRESLER · TARİFE */}
+          {/* 6 SADE SEKME (HER ZAMAN ÜSTTE AÇIK): ROTA · ALTERNATİF · ROTALAR · GARAJIM · ADRESLER · TARİFE */}
           <nav
-            className={`grid grid-cols-6 gap-0.5 p-1.5 border-b shrink-0 ${
-              darkMode ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-100/80'
+            data-testid="top-main-tabs"
+            className={`grid grid-cols-6 gap-0.5 p-1.5 shrink-0 ${
+              isCompactHomeMode
+                ? 'rounded-b-3xl'
+                : darkMode
+                ? 'border-b border-slate-800 bg-slate-950/60'
+                : 'border-b border-slate-200 bg-slate-100/80'
             }`}
           >
             {[
@@ -2921,15 +2943,39 @@ export default function App() {
               { id: 'prices', label: 'Tarife', icon: Tag }
             ].map((t) => {
               const Icon = t.icon;
-              const active = activeTab === t.id;
+              const isRouteHomeChip = t.id === 'route' && isCompactHomeMode;
+              const active = activeTab === t.id && !isCompactHomeMode;
               return (
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setActiveTab(t.id)}
+                  data-testid={`nav-tab-${t.id}`}
+                  onClick={() => {
+                    if (t.id === 'route') {
+                      if (activeTab !== 'route') {
+                        setActiveTab('route');
+                        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
+                      } else if (routePanelStage === 'home') {
+                        setRoutePanelStage('search');
+                      } else if (routePanelStage === 'search') {
+                        setRoutePanelStage('details');
+                      } else {
+                        setRoutePanelStage('home');
+                      }
+                      return;
+                    }
+                    if (activeTab === t.id) {
+                      setActiveTab('route');
+                      setRoutePanelStage('home');
+                    } else {
+                      setActiveTab(t.id);
+                    }
+                  }}
                   className={`py-2 px-0.5 rounded-xl text-[9.5px] font-extrabold flex flex-col items-center justify-center gap-0.5 relative transition ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
+                      : isRouteHomeChip
+                      ? 'bg-emerald-600/20 border border-emerald-400/60 text-emerald-300 hover:bg-emerald-600 hover:text-white'
                       : darkMode
                       ? 'text-slate-400 hover:text-slate-200'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2947,90 +2993,161 @@ export default function App() {
             })}
           </nav>
 
-          {/* PANEL İÇERİĞİ */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-            {/* SEKME 1: ROTA, ALTERNATİF ÜCRETLİ/ÜCRETSİZ YOLLAR & CANLI NAVİGASYON */}
-            {activeTab === 'route' && (
-              <>
-                <div className="space-y-2 relative">
-                  <PlaceInput
-                    key="place-from"
-                    side="from"
-                    point={fromPoint}
-                    valueLabel={fromLabel}
-                    placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
-                    darkMode={darkMode}
-                    isPickActive={pickMode === 'from'}
-                    onSelectPlace={(loc) => setFromPoint(loc)}
-                    onRequestMapPick={(s) => {
-                      setPickMode((prev) => {
-                        const next = prev === s ? null : s;
-                        if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
-                          setSidebarOpen(false);
-                        }
-                        return next;
-                      });
-                    }}
-                    onGpsDetected={(_s, res) =>
-                      showToast(
-                        'ok',
-                        `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
-                      )
-                    }
-                    onGpsFallbackNeeded={(_s, reason) => {
-                      setPickMode('from');
-                      if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
-                      showToast('warn', `${reason} Haritaya dokunarak kalkış sokağını seçebilirsiniz.`);
-                    }}
-                  />
+          {/* PANEL İÇERİĞİ (Açılışta Sadece Harita + Üst Menü görünür; Rota'ya basınca kademeli Sarı -> Yeşil açılır!) */}
+          {!isCompactHomeMode && (
+            <div
+              className={
+                isFullHeightPanel
+                  ? 'flex-1 overflow-y-auto p-3.5 space-y-3.5'
+                  : 'p-3.5 space-y-2.5 overflow-visible'
+              }
+            >
+              {/* SEKME 1: ROTA — AŞAMA 1 (SARI: NEREDEN / NEREYE) → AŞAMA 2 (YEŞİL: TÜM ROTA, TRAFİK & MALİYET) */}
+              {activeTab === 'route' && (
+                <>
+                  <div data-testid="route-stage-yellow" className="space-y-2 relative">
+                    <PlaceInput
+                      key="place-from"
+                      side="from"
+                      point={fromPoint}
+                      valueLabel={fromLabel}
+                      placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
+                      darkMode={darkMode}
+                      isPickActive={pickMode === 'from'}
+                      onSelectPlace={(loc) => setFromPoint(loc)}
+                      onRequestMapPick={(s) => {
+                        setPickMode((prev) => {
+                          const next = prev === s ? null : s;
+                          if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
+                            setSidebarOpen(false);
+                          }
+                          return next;
+                        });
+                      }}
+                      onGpsDetected={(_s, res) =>
+                        showToast(
+                          'ok',
+                          `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
+                        )
+                      }
+                      onGpsFallbackNeeded={(_s, reason) => {
+                        setPickMode('from');
+                        if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
+                        showToast('warn', `${reason} Haritaya dokunarak kalkış sokağını seçebilirsiniz.`);
+                      }}
+                    />
 
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1">
-                      <PlaceInput
-                        key="place-to"
-                        side="to"
-                        point={toPoint}
-                        valueLabel={toLabel}
-                        placeholder="Nereye? (Cadde, sokak, mahalle, yer...)"
-                        darkMode={darkMode}
-                        isPickActive={pickMode === 'to'}
-                        onSelectPlace={(loc) => setToPoint(loc)}
-                        onRequestMapPick={(s) => {
-                          setPickMode((prev) => {
-                            const next = prev === s ? null : s;
-                            if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
-                              setSidebarOpen(false);
-                            }
-                            return next;
-                          });
-                        }}
-                        onGpsDetected={(_s, res) =>
-                          showToast(
-                            'ok',
-                            `Varış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
-                          )
-                        }
-                        onGpsFallbackNeeded={(_s, reason) => {
-                          setPickMode('to');
-                          if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
-                          showToast('warn', `${reason} Haritaya dokunarak varış sokağını seçebilirsiniz.`);
-                        }}
-                      />
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1">
+                        <PlaceInput
+                          key="place-to"
+                          side="to"
+                          point={toPoint}
+                          valueLabel={toLabel}
+                          placeholder="Nereye? (Cadde, sokak, mahalle, yer...)"
+                          darkMode={darkMode}
+                          isPickActive={pickMode === 'to'}
+                          onSelectPlace={(loc) => {
+                            setToPoint(loc);
+                            setRoutePanelStage('details');
+                          }}
+                          onRequestMapPick={(s) => {
+                            setPickMode((prev) => {
+                              const next = prev === s ? null : s;
+                              if (next && typeof window !== 'undefined' && window.innerWidth < 640) {
+                                setSidebarOpen(false);
+                              }
+                              return next;
+                            });
+                          }}
+                          onGpsDetected={(_s, res) => {
+                            setRoutePanelStage('details');
+                            showToast(
+                              'ok',
+                              `Varış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
+                            );
+                          }}
+                          onGpsFallbackNeeded={(_s, reason) => {
+                            setPickMode('to');
+                            if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
+                            showToast('warn', `${reason} Haritaya dokunarak varış sokağını seçebilirsiniz.`);
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSwapEndpoints}
+                        title="Kalkış ve Varışı Yer Değiştir"
+                        className={`p-2.5 rounded-xl border transition shrink-0 ${
+                          darkMode
+                            ? 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
+                            : 'bg-slate-50 border-slate-200 hover:border-slate-400 text-slate-700'
+                        }`}
+                      >
+                        <ArrowUpDown className="w-4 h-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleSwapEndpoints}
-                      title="Kalkış ve Varışı Yer Değiştir"
-                      className={`p-2.5 rounded-xl border transition shrink-0 ${
-                        darkMode
-                          ? 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
-                          : 'bg-slate-50 border-slate-200 hover:border-slate-400 text-slate-700'
-                      }`}
-                    >
-                      <ArrowUpDown className="w-4 h-4" />
-                    </button>
                   </div>
-                </div>
+
+                  {/* AŞAMA 1 (SARI) ALT ÇUBUĞU: HARİTAYA DÖN / YEŞİL DETAYLARA İLERLE */}
+                  {routePanelStage === 'search' && (
+                    <div data-testid="route-search-actions" className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="route-back-home-btn"
+                        onClick={() => setRoutePanelStage('home')}
+                        className={`px-3 py-2 rounded-xl border text-[11px] font-extrabold shrink-0 transition ${
+                          darkMode
+                            ? 'bg-slate-950 border-slate-800 hover:border-slate-600 text-slate-300'
+                            : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        Harita
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="route-stage-continue-btn"
+                        onClick={() => setRoutePanelStage('details')}
+                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-md transition"
+                      >
+                        <Route className="w-3.5 h-3.5" />
+                        <span>Rotayı Gör &amp; İlerle ({formatDistTr(calculationResult.totalRawKm)})</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* AŞAMA 2 (YEŞİL): TÜM ROTA ALTERNATİFLERİ, TRAFİK, ARAÇ, MODLAR & CANLI NAVİGASYON */}
+                  {routePanelStage === 'details' && (
+                    <div data-testid="route-stage-green" className="space-y-3.5">
+                      {/* Kademeli Geri Daraltma Şeridi */}
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-bold opacity-65">Rota &amp; Maliyet Seçenekleri</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setRoutePanelStage('search')}
+                            className={`px-2 py-0.5 rounded-lg border font-extrabold transition ${
+                              darkMode
+                                ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                                : 'bg-slate-100 border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            Sadece Adres
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRoutePanelStage('home')}
+                            className={`px-2 py-0.5 rounded-lg border font-extrabold transition ${
+                              darkMode
+                                ? 'bg-slate-950 border-slate-800 text-emerald-400 hover:border-emerald-500'
+                                : 'bg-slate-100 border-slate-200 text-emerald-700'
+                            }`}
+                          >
+                            Harita
+                          </button>
+                        </div>
+                      </div>
 
                 {/* KAYITLI ROTALAR & FAVORİ ADRESLER HAZIR ŞERİDİ */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -3497,8 +3614,10 @@ export default function App() {
                   darkMode={darkMode}
                   onOpenFullStudio={() => setShowAnimModal(true)}
                 />
-              </>
-            )}
+                    </div>
+                  )}
+                </>
+              )}
 
             {/* SEKME 2: DÜŞÜNEN, ADIM ADIM SAATLİ ALTERNATİF ULAŞIM PLANLAYICISI */}
             {activeTab === 'alternatif' && (
@@ -3572,6 +3691,7 @@ export default function App() {
                     setFromPoint({ ...trip.fromPoint });
                     setToPoint({ ...trip.toPoint });
                     setActiveTab('route');
+                    setRoutePanelStage('details');
                     showToast('ok', 'Geçmiş yolculuk rotası tekrar yüklendi.');
                   }
                 }}
@@ -3592,11 +3712,13 @@ export default function App() {
                 onUseAsOrigin={(addr) => {
                   setFromPoint({ ...addr.point });
                   setActiveTab('route');
+                  setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
                   showToast('ok', `Kalkış: "${addr.name}" ayarlandı.`);
                 }}
                 onUseAsDestination={(addr) => {
                   setToPoint({ ...addr.point });
                   setActiveTab('route');
+                  setRoutePanelStage('details');
                   showToast('ok', `Varış: "${addr.name}" ayarlandı.`);
                 }}
                 onLaunchPairRoute={handleLaunchAddressPairRoute}
@@ -4070,6 +4192,7 @@ export default function App() {
               </div>
             )}
           </div>
+          )}
         </aside>
       )}
 
