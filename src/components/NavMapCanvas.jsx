@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, Maximize2, LocateFixed, X, Layers, Navigation2, Compass } from 'lucide-react';
+import { Crosshair, Maximize2, LocateFixed, X, Layers, Navigation2, Compass, MapPin, Star, Flag } from 'lucide-react';
 import { getRemainingTrafficSegments } from '../utils/trafficService';
 
 // ============================================================================
@@ -47,7 +47,12 @@ export default function NavMapCanvas({
   darkMode = true,
   mapStyle = 'street', // 'street' | 'dark' | 'satellite'
   onCycleMapStyle,
-  pickMode = null, // 'from' | 'to' | null
+  pickMode = null, // 'from' | 'to' | 'any' | null
+  droppedPin = null, // { lat, lng, loading, point, label }
+  onTapMapDropPin,
+  onClearDroppedPin,
+  onAssignDroppedPin, // (role: 'from'|'to'|'favorite', name?, category?)
+  onToggleMapPinMode,
   autoFollow = true,
   isRealGpsTracking = false,
   displayLiveCashTotal = null,
@@ -68,6 +73,7 @@ export default function NavMapCanvas({
   const trafficLayerRef = useRef(null);
   const liveLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
+  const droppedPinMarkerRef = useRef(null);
   const prevNavigatingRef = useRef(false);
   const smoothHeadingRef = useRef(0);
 
@@ -100,6 +106,9 @@ export default function NavMapCanvas({
 
   const [cameraMode, setCameraMode] = useState('north2d'); // 'north2d' | 'chase3d'
   const [smoothHeadingDeg, setSmoothHeadingDeg] = useState(0);
+  const [favPromptOpen, setFavPromptOpen] = useState(false);
+  const [favNameInput, setFavNameInput] = useState('');
+  const [favCategory, setFavCategory] = useState('favorite'); // 'home' | 'work' | 'favorite'
 
   const isNavigatingRef = useRef(isNavigating);
   isNavigatingRef.current = isNavigating;
@@ -114,6 +123,8 @@ export default function NavMapCanvas({
   pickModeRef.current = pickMode;
   const onPickRef = useRef(onPickCoordOnMap);
   onPickRef.current = onPickCoordOnMap;
+  const onTapDropRef = useRef(onTapMapDropPin);
+  onTapDropRef.current = onTapMapDropPin;
   const onDragRef = useRef(onDragEndpoint);
   onDragRef.current = onDragEndpoint;
   const onSelectAltRef = useRef(onSelectAlternative);
@@ -167,8 +178,15 @@ export default function NavMapCanvas({
     liveLayerRef.current = L.layerGroup().addTo(map);
 
     map.on('click', (e) => {
-      if (pickModeRef.current && onPickRef.current) {
-        onPickRef.current(pickModeRef.current, e.latlng.lat, e.latlng.lng);
+      if (pickModeRef.current === 'from' || pickModeRef.current === 'to') {
+        if (onPickRef.current) {
+          onPickRef.current(pickModeRef.current, e.latlng.lat, e.latlng.lng);
+        }
+        return;
+      }
+      // Planlama modunda haritaya tek tıkla pin bırak (Kalkış / Hedef / Favori Adres!)
+      if (!isNavigatingRef.current && onTapDropRef.current) {
+        onTapDropRef.current(e.latlng.lat, e.latlng.lng);
       }
     });
 
@@ -180,6 +198,39 @@ export default function NavMapCanvas({
       mapRef.current = null;
     };
   }, [leafletReady]);
+
+  // Haritada bırakılan özel nokta pini (Hedef / Kalkış / Favori)
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current || !window.L) return;
+    const L = window.L;
+    const map = mapRef.current;
+    if (droppedPinMarkerRef.current) {
+      map.removeLayer(droppedPinMarkerRef.current);
+      droppedPinMarkerRef.current = null;
+    }
+    setFavPromptOpen(false);
+    if (droppedPin && Number.isFinite(droppedPin.lat) && Number.isFinite(droppedPin.lng)) {
+      const defaultName =
+        droppedPin.point?.street ||
+        droppedPin.point?.neighborhood ||
+        droppedPin.point?.district ||
+        'Harita Noktası';
+      setFavNameInput(defaultName);
+      const pinIcon = L.divIcon({
+        className: 'ykp-dropped-pin',
+        html: `<div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+          <span style="position:absolute;inset:0;border-radius:9999px;background:rgba(139,92,246,0.35);animation:ping 1.4s cubic-bezier(0,0,0.2,1) infinite;"></span>
+          <div style="position:relative;width:28px;height:28px;border-radius:9999px;background:#7c3aed;color:#fff;font-weight:900;font-size:13px;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 6px 16px rgba(124,58,237,0.65);">★</div>
+        </div>`,
+        iconSize: [34, 34],
+        iconAnchor: [17, 17]
+      });
+      droppedPinMarkerRef.current = L.marker([droppedPin.lat, droppedPin.lng], {
+        icon: pinIcon,
+        zIndexOffset: 900
+      }).addTo(map);
+    }
+  }, [leafletReady, droppedPin]);
 
   // Doğal Harita Katmanı Değiştirici (Yol Haritası / Doğal Koyu Harita / Uydu) + Otomatik Yedek Sağlayıcı
   useEffect(() => {
@@ -1003,15 +1054,21 @@ export default function NavMapCanvas({
 
       {/* Haritadan Nokta Seçim Modu Üst Bandı */}
       {pickMode && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 sm:left-[calc(50%+200px)] z-[1250] px-4 py-2.5 rounded-2xl bg-slate-950/95 text-white border border-slate-700 shadow-2xl flex items-center gap-3 backdrop-blur-md max-w-[calc(100vw-32px)]">
+        <div className="fixed top-16 sm:top-4 left-1/2 -translate-x-1/2 sm:left-[calc(50%+200px)] z-[1250] px-4 py-2.5 rounded-2xl bg-slate-950/95 text-white border border-slate-700 shadow-2xl flex items-center gap-3 backdrop-blur-md max-w-[calc(100vw-24px)]">
           <span
             className={`w-3 h-3 rounded-full animate-pulse ${
-              pickMode === 'to' ? 'bg-rose-500' : 'bg-emerald-500'
+              pickMode === 'to'
+                ? 'bg-rose-500'
+                : pickMode === 'any'
+                ? 'bg-violet-500'
+                : 'bg-emerald-500'
             }`}
           />
           <span className="text-xs sm:text-sm font-extrabold">
             {pickMode === 'to'
               ? 'Varış noktası (B) için haritada herhangi bir yere dokunun'
+              : pickMode === 'any'
+              ? 'Haritada herhangi bir noktaya dokunun — Hedef, Kalkış veya Favori ekleyin'
               : 'Kalkış noktası (A) için haritada herhangi bir yere dokunun'}
           </span>
           <button
@@ -1025,6 +1082,127 @@ export default function NavMapCanvas({
         </div>
       )}
 
+      {/* Haritada Tıklanan Nokta Aksiyon Kartı (Kalkış / Hedef / Favoriye Kaydet) */}
+      {!isNavigating && droppedPin && (
+        <div
+          data-testid="map-picked-card"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 sm:left-[calc(50%+195px)] z-[1260] w-[calc(100vw-24px)] max-w-sm rounded-2xl bg-[#0c182d]/95 border border-violet-400/45 text-white shadow-[0_14px_38px_rgba(0,0,0,0.65)] backdrop-blur-xl p-3 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-xl bg-violet-600/25 border border-violet-400/50 text-violet-300 flex items-center justify-center shrink-0 mt-0.5">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-black text-violet-300 leading-tight">
+                  {droppedPin.loading ? 'Adres bulunuyor...' : 'Haritadan Seçilen Nokta'}
+                </div>
+                <div className="text-xs font-extrabold text-white truncate mt-0.5">
+                  {droppedPin.label ||
+                    `${droppedPin.point?.street || droppedPin.point?.neighborhood || 'Konum'}, ${
+                      droppedPin.point?.district || ''
+                    }`}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                  {Number(droppedPin.lat).toFixed(5)}, {Number(droppedPin.lng).toFixed(5)}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearDroppedPin}
+              className="p-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-300 shrink-0"
+              title="Kapat"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {!favPromptOpen ? (
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                data-testid="map-pin-set-origin"
+                onClick={() => onAssignDroppedPin && onAssignDroppedPin('from')}
+                className="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center justify-center gap-1 transition"
+              >
+                <MapPin className="w-3.5 h-3.5" /> Kalkış (A)
+              </button>
+              <button
+                type="button"
+                data-testid="map-pin-set-dest"
+                onClick={() => onAssignDroppedPin && onAssignDroppedPin('to')}
+                className="py-2 px-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black flex items-center justify-center gap-1 transition"
+              >
+                <Flag className="w-3.5 h-3.5" /> Hedef (B)
+              </button>
+              <button
+                type="button"
+                data-testid="map-pin-open-fav"
+                onClick={() => setFavPromptOpen(true)}
+                className="py-2 px-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black flex items-center justify-center gap-1 transition"
+              >
+                <Star className="w-3.5 h-3.5" /> Favori
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2 pt-1 border-t border-white/10">
+              <input
+                type="text"
+                data-testid="map-pin-fav-name"
+                value={favNameInput}
+                onChange={(e) => setFavNameInput(e.target.value)}
+                placeholder="Adres adı (örn. Yazlık, Müşteri, Kafe)"
+                maxLength={32}
+                className="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-white outline-none focus:border-amber-400"
+              />
+              <div className="grid grid-cols-3 gap-1 text-[10px]">
+                {[
+                  { id: 'favorite', label: '★ Favori' },
+                  { id: 'home', label: '🏠 Ev' },
+                  { id: 'work', label: '💼 İş' }
+                ].map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setFavCategory(c.id)}
+                    className={`py-1 rounded-lg font-extrabold border transition ${
+                      favCategory === c.id
+                        ? 'bg-amber-500 border-amber-400 text-slate-950'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFavPromptOpen(false)}
+                  className="py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[11px] font-bold"
+                >
+                  Geri
+                </button>
+                <button
+                  type="button"
+                  data-testid="map-pin-save-fav"
+                  onClick={() => {
+                    if (onAssignDroppedPin) {
+                      onAssignDroppedPin('favorite', favNameInput.trim() || 'Harita Favorisi', favCategory);
+                    }
+                    setFavPromptOpen(false);
+                  }}
+                  className="py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black"
+                >
+                  Adreslerime Kaydet
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Sağ Alt Harita Kontrol Düğmeleri (Şablon: Cam 3D / Katman / Konum + Sığdır & Kilitle) */}
       <div
         className={`fixed right-3 ${
@@ -1035,6 +1213,23 @@ export default function NavMapCanvas({
             : 'bottom-24 sm:bottom-28 z-[800]'
         } flex flex-col items-end gap-2`}
       >
+        {!isNavigating && onToggleMapPinMode && (
+          <button
+            type="button"
+            data-testid="map-pin-drop-btn"
+            onClick={onToggleMapPinMode}
+            title="Haritadan Nokta Ekle (Hedef, Kalkış veya Favori Adres)"
+            className={`w-12 py-1.5 rounded-2xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition ${
+              pickMode === 'any' || droppedPin
+                ? 'bg-violet-600/95 border-violet-300/70 text-white ring-2 ring-violet-400/40'
+                : 'bg-[#0e1d35]/90 border-white/15 text-violet-300 hover:bg-[#162a4b]'
+            }`}
+          >
+            <MapPin className="w-4 h-4" />
+            <span className="text-slate-100">Nokta</span>
+          </button>
+        )}
+
         {isNavigating && (
           <button
             type="button"

@@ -228,6 +228,40 @@ export default function VehicleDrivvoPanel({
                 </div>
               </div>
             </div>
+
+            {/* Gerçek Yakıt Tüketiminin Navigasyona Doğrudan Etkisi */}
+            <div
+              className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-[10px] ${
+                vehicle.useRealFuelInNav && analytics.realLPer100
+                  ? 'bg-emerald-500/10 border-emerald-500/40'
+                  : darkMode
+                  ? 'bg-slate-900/90 border-slate-800'
+                  : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-black text-sky-400">
+                  Navigasyonda Gerçek Tüketim {vehicle.useRealFuelInNav && analytics.realLPer100 ? '(Aktif)' : '(Katalog)'}
+                </div>
+                <div className="opacity-70 leading-tight mt-0.5">
+                  {analytics.realLPer100
+                    ? `Yakıt fişlerinden ölçülen ${analytics.realLPer100} L/100km değerini rota ve canlı GPS hesabında kullan.`
+                    : 'En az 2 yakıt dolumu girildiğinde gerçek ortalama otomatik hesaplanıp navigasyona aktarılabilir.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!analytics.realLPer100}
+                onClick={() => onUpdateVehicle({ useRealFuelInNav: !vehicle.useRealFuelInNav })}
+                className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black shrink-0 transition disabled:opacity-40 ${
+                  vehicle.useRealFuelInNav && analytics.realLPer100
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-sky-600 hover:bg-sky-500 text-white'
+                }`}
+              >
+                {vehicle.useRealFuelInNav && analytics.realLPer100 ? 'Aktif ✓' : 'Uygula'}
+              </button>
+            </div>
           </div>
 
           {/* SON LASTİK ALIŞ TARİHİ & ESKİME PAYI HESAPLAYICI */}

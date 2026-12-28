@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Car,
   Truck,
@@ -17,7 +17,12 @@ import {
   Loader2,
   Wrench,
   ExternalLink,
-  Bell
+  Bell,
+  BookOpen,
+  Gauge,
+  Mountain,
+  RotateCcw,
+  Sliders
 } from 'lucide-react';
 import {
   VEHICLE_DATABASE,
@@ -28,9 +33,17 @@ import {
 import {
   createVehicleFromCatalog,
   normalizeVehicleRecord,
-  computeVehicleDrivvoAnalytics
+  computeVehicleDrivvoAnalytics,
+  resolveEffectiveVehicleForNav
 } from '../utils/storage';
 import { computeVehicleTireAndOwnership } from '../utils/routeCalculator';
+import {
+  TRANSMISSION_PROFILES,
+  SHIFT_STYLES,
+  inferDefaultPhysicsConfig,
+  getGearSpeedBands,
+  computeLivePhysicsConsumption
+} from '../utils/vehiclePhysicsEngine';
 import VehicleDrivvoPanel from './VehicleDrivvoPanel';
 
 const ALL_CATALOG = getAllVehicleCatalogEntries();
@@ -57,14 +70,26 @@ export default function GaragePanel({
   activeVehicle,
   calculationResult,
   darkMode,
+  initialSubMode = null,
+  onClearInitialSubMode,
   onSelectVehicle,
   onAddVehicle,
   onUpdateActiveVehicle,
-  onDeleteVehicle
+  onDeleteVehicle,
+  onReloadTripRoute
 }) {
-  const [garageMode, setGarageMode] = useState('vehicles'); // 'vehicles' | 'drivvo'
+  const [garageMode, setGarageMode] = useState(initialSubMode || 'vehicles'); // 'vehicles' | 'trips' | 'drivvo'
   const [showAddForm, setShowAddForm] = useState(false);
   const [addMode, setAddMode] = useState('catalog'); // 'catalog' | 'manual'
+  const [showPhysicsPanel, setShowPhysicsPanel] = useState(true);
+
+  useEffect(() => {
+    if (initialSubMode) {
+      setGarageMode(initialSubMode);
+      setShowAddForm(false);
+      if (onClearInitialSubMode) onClearInitialSubMode();
+    }
+  }, [initialSubMode, onClearInitialSubMode]);
 
   // Katalog arama & seçim state
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -270,6 +295,36 @@ export default function GaragePanel({
     () => computeVehicleDrivvoAnalytics(activeVehicle),
     [activeVehicle]
   );
+  const effectiveNavVehicle = useMemo(
+    () => resolveEffectiveVehicleForNav(activeVehicle),
+    [activeVehicle]
+  );
+  const activePhysicsCfg = useMemo(
+    () => inferDefaultPhysicsConfig(activeVehicle),
+    [activeVehicle]
+  );
+  const gearSpeedBands = useMemo(
+    () => getGearSpeedBands(effectiveNavVehicle),
+    [effectiveNavVehicle]
+  );
+  const physicsPreviewScenarios = useMemo(() => {
+    const unit = activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L';
+    const mk = (label, opts) => {
+      const r = computeLivePhysicsConsumption({
+        vehicle: effectiveNavVehicle,
+        fuelPrice: 80,
+        ...opts
+      });
+      return { label, val: r.instantUnitsPer100, gear: r.gearLabel, rpm: r.rpm, unit };
+    };
+    return [
+      mk('Dur-Kalk (18 km/s)', { speedKmh: 18, accelMs2: 0.9, stopAndGoIntensity: 0.75, gradePct: 0 }),
+      mk('Ekonomik (85 km/s)', { speedKmh: 85, accelMs2: 0, stopAndGoIntensity: 0, gradePct: 0 }),
+      mk('Otoyol (130 km/s)', { speedKmh: 130, accelMs2: 0, stopAndGoIntensity: 0, gradePct: 0 }),
+      mk('Yokuş (+%6)', { speedKmh: 75, accelMs2: 0.2, stopAndGoIntensity: 0, gradePct: 6 }),
+      mk('İniş (-%5)', { speedKmh: 85, accelMs2: 0, stopAndGoIntensity: 0, gradePct: -5 })
+    ];
+  }, [activeVehicle.fuel, effectiveNavVehicle]);
 
   const modelsForBrand = Object.keys(VEHICLE_DATABASE[brand] || {});
   const yearsForModel = Object.keys(VEHICLE_DATABASE[brand]?.[model] || {});
@@ -288,13 +343,28 @@ export default function GaragePanel({
     ? 'bg-slate-900 border-slate-700 text-white'
     : 'bg-white border-slate-300 text-slate-900';
 
+  const handleDeleteTripLog = (tripId) => {
+    onUpdateActiveVehicle({
+      tripLogs: (activeVehicle.tripLogs || []).filter((t) => t.id !== tripId)
+    });
+  };
+
+  const handleUpdatePhysics = (patch) => {
+    onUpdateActiveVehicle({
+      physicsConfig: {
+        ...activePhysicsCfg,
+        ...patch
+      }
+    });
+  };
+
   return (
     <div className="space-y-3.5">
       {/* Üst Başlık & Araç Ekle */}
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-black">Garajım &amp; Araç Defteri</h2>
-          <p className="text-[11px] opacity-65">2006–2026 araçlar, manuel ekleme &amp; Drivvo analizi</p>
+          <p className="text-[11px] opacity-65">Araçlar, sürüş defteri, vites/devir fiziği &amp; Drivvo</p>
         </div>
         <button
           type="button"
@@ -309,12 +379,12 @@ export default function GaragePanel({
         </button>
       </div>
 
-      {/* Üst Alt-Görünüm Geçişi: Araçlarım vs Seçili Aracın Masraf/Bakım/Lastik/Takvim (Drivvo) */}
-      <div className="grid grid-cols-2 gap-1.5">
+      {/* Üst 3 Alt-Görünüm Geçişi: Araçlarım | Sürüş Defteri (Geçmiş Yolculuklar) | Bakım & Masraf (Drivvo) */}
+      <div className="grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={() => setGarageMode('vehicles')}
-          className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+          className={`py-2 px-1.5 rounded-xl text-[11px] font-extrabold border flex items-center justify-center gap-1 transition ${
             garageMode === 'vehicles'
               ? 'bg-emerald-600 border-emerald-500 text-white'
               : darkMode
@@ -322,7 +392,26 @@ export default function GaragePanel({
               : 'bg-slate-100 border-slate-200 text-slate-700'
           }`}
         >
-          <Car className="w-3.5 h-3.5" /> Araçlarım ({vehicles.length})
+          <Car className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Araçlar ({vehicles.length})</span>
+        </button>
+        <button
+          type="button"
+          data-testid="garage-trips-tab"
+          onClick={() => {
+            setGarageMode('trips');
+            setShowAddForm(false);
+          }}
+          className={`py-2 px-1.5 rounded-xl text-[11px] font-extrabold border flex items-center justify-center gap-1 transition ${
+            garageMode === 'trips'
+              ? 'bg-violet-600 border-violet-500 text-white'
+              : darkMode
+              ? 'bg-slate-950 border-slate-800 text-slate-300'
+              : 'bg-slate-100 border-slate-200 text-slate-700'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Defter ({activeDrivvo.tripCount})</span>
         </button>
         <button
           type="button"
@@ -330,7 +419,7 @@ export default function GaragePanel({
             setGarageMode('drivvo');
             setShowAddForm(false);
           }}
-          className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border flex items-center justify-center gap-1.5 transition ${
+          className={`py-2 px-1.5 rounded-xl text-[11px] font-extrabold border flex items-center justify-center gap-1 transition ${
             garageMode === 'drivvo'
               ? 'bg-sky-600 border-sky-500 text-white'
               : darkMode
@@ -338,9 +427,10 @@ export default function GaragePanel({
               : 'bg-slate-100 border-slate-200 text-slate-700'
           }`}
         >
-          <Wrench className="w-3.5 h-3.5" /> Bakım &amp; Masraf
+          <Wrench className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Bakım</span>
           {activeDrivvo.urgentReminderCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black">
+            <span className="px-1 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black shrink-0">
               {activeDrivvo.urgentReminderCount}
             </span>
           )}
@@ -350,6 +440,157 @@ export default function GaragePanel({
       {notice && (
         <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
           {notice}
+        </div>
+      )}
+
+      {/* SÜRÜŞ DEFTERİ (GEÇMİŞ YOLCULUKLAR, ROTA, TÜKETİM & MALİYET ARŞİVİ) */}
+      {garageMode === 'trips' && (
+        <div data-testid="trip-logbook-panel" className="space-y-3">
+          <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+            <span className="text-[10px] font-bold opacity-70 shrink-0">Sürüş Defteri:</span>
+            <select
+              value={activeVehicle.id}
+              onChange={(e) => onSelectVehicle(e.target.value)}
+              className={`flex-1 min-w-0 text-xs font-black bg-transparent outline-none truncate ${darkMode ? 'text-violet-300' : 'text-violet-700'}`}
+            >
+              {vehicles.map((v) => (
+                <option key={v.id} value={v.id} className="bg-slate-900 text-white">
+                  {v.nickname} ({(v.tripLogs || []).length} kayıt)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Özet KPI Şeridi */}
+          <div className="grid grid-cols-4 gap-1.5 text-center">
+            <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'}`}>
+              <div className="text-[9px] opacity-65">Yolculuk</div>
+              <div className="text-xs font-black text-violet-400 tabular-nums mt-0.5">{activeDrivvo.tripCount}</div>
+            </div>
+            <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'}`}>
+              <div className="text-[9px] opacity-65">Toplam KM</div>
+              <div className="text-xs font-black text-sky-400 tabular-nums mt-0.5">{activeDrivvo.totalTripKm}</div>
+            </div>
+            <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'}`}>
+              <div className="text-[9px] opacity-65">Harcama</div>
+              <div className="text-xs font-black text-emerald-400 tabular-nums mt-0.5">
+                {activeDrivvo.totalTripCost.toLocaleString('tr-TR')} ₺
+              </div>
+            </div>
+            <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'}`}>
+              <div className="text-[9px] opacity-65">Ort. Tük.</div>
+              <div className="text-xs font-black text-amber-400 tabular-nums mt-0.5">
+                {activeDrivvo.avgTripLPer100 ? `${activeDrivvo.avgTripLPer100}` : '—'}
+              </div>
+            </div>
+          </div>
+
+          {activeDrivvo.tripLogs.length === 0 ? (
+            <div className={`p-4 rounded-2xl border text-center space-y-1.5 ${darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+              <BookOpen className="w-6 h-6 mx-auto text-violet-400 opacity-80" />
+              <div className="text-xs font-black">Henüz kayıtlı sürüş yok</div>
+              <p className="text-[11px] opacity-70 leading-relaxed">
+                Canlı navigasyon veya serbest sürüş bittiğinde <b>&quot;Sürüş Defterine Kaydet&quot;</b> dediğiniz her yolculuğun
+                rotası, gidilen km, yakıt litresi, ortalama L/100km, dur-kalk ve tahmini/gerçekleşen maliyeti burada kalıcı
+                olarak saklanır.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {activeDrivvo.tripLogs.map((trip) => {
+                const diff = Math.round((Number(trip.actualCost) || 0) - (Number(trip.plannedCost) || 0));
+                const unitLabel = activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L';
+                return (
+                  <div
+                    key={trip.id}
+                    data-testid="saved-trip-card"
+                    className={`p-3 rounded-2xl border space-y-2 ${
+                      darkMode ? 'bg-slate-950/90 border-slate-800' : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300">
+                            {trip.date} {trip.time || ''}
+                          </span>
+                          {trip.isFreeDrive && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                              Serbest Sürüş
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-black mt-1 leading-snug">
+                          {trip.from} <span className="text-emerald-400">→</span> {trip.to}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTripLog(trip.id)}
+                        title="Kaydı Sil"
+                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white transition shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                      <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="opacity-65">Gerçekleşen</div>
+                        <div className="text-xs font-black text-emerald-400 tabular-nums">
+                          {Number(trip.actualCost || 0).toLocaleString('tr-TR')} ₺
+                        </div>
+                        {!trip.isFreeDrive && trip.plannedCost > 0 && (
+                          <div className={`text-[9px] font-bold ${diff > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                            Tahmin: {trip.plannedCost} ₺ ({diff >= 0 ? `+${diff}` : diff} ₺)
+                          </div>
+                        )}
+                      </div>
+                      <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="opacity-65">Mesafe &amp; Süre</div>
+                        <div className="text-xs font-black text-sky-400 tabular-nums">
+                          {trip.drivenKm} km
+                        </div>
+                        <div className="text-[9px] opacity-70">
+                          {trip.durationMin ? `${trip.durationMin} dk` : '—'}
+                          {trip.avgSpeedKmh ? ` · ${trip.avgSpeedKmh} km/s` : ''}
+                        </div>
+                      </div>
+                      <div className={`p-2 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="opacity-65">Yakıt &amp; Ort.</div>
+                        <div className="text-xs font-black text-amber-400 tabular-nums">
+                          {trip.avgLPer100 ? `${trip.avgLPer100} ${unitLabel}/100` : `${trip.fuelCost || 0} ₺`}
+                        </div>
+                        <div className="text-[9px] opacity-70">
+                          {trip.fuelLiters ? `${trip.fuelLiters} ${unitLabel}` : `Gişe: ${trip.tollCost || 0} ₺`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[10px] opacity-75 pt-0.5 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span>Yakıt: <b>{trip.fuelCost || 0} ₺</b></span>
+                        <span>Gişe: <b>{trip.tollCost || 0} ₺</b></span>
+                        {Number(trip.stopAndGoCount) > 0 && <span>Dur-Kalk: <b>{trip.stopAndGoCount}</b></span>}
+                        {Number(trip.idleSeconds) >= 15 && (
+                          <span>Rölanti: <b>{Math.round(trip.idleSeconds / 60)} dk</b></span>
+                        )}
+                      </div>
+                      {onReloadTripRoute && trip.fromPoint && trip.toPoint && (
+                        <button
+                          type="button"
+                          onClick={() => onReloadTripRoute(trip)}
+                          className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white font-extrabold flex items-center gap-1 transition"
+                        >
+                          <RotateCcw className="w-3 h-3" /> Rotayı Yükle
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -946,6 +1187,213 @@ export default function GaragePanel({
                 <div className="text-[9px] opacity-65">₺ / ton</div>
               </div>
             </div>
+          </div>
+
+          {/* GERÇEK YAKIT TÜKETİMİ ↔ NAVİGASYON BAĞLANTISI */}
+          <div
+            data-testid="real-fuel-nav-card"
+            className={`p-3 rounded-2xl border space-y-2 ${
+              effectiveNavVehicle._realFuelApplied
+                ? 'bg-emerald-500/10 border-emerald-500/45'
+                : darkMode
+                ? 'bg-slate-950/75 border-slate-800'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-black text-sky-400 flex items-center gap-1.5">
+                  <Fuel className="w-3.5 h-3.5" /> Gerçek Yakıt Tüketimi &amp; Navigasyon
+                </div>
+                <div className="text-[10px] opacity-75 mt-0.5 leading-snug">
+                  {effectiveNavVehicle._measuredLPer100
+                    ? `Defter ölçümü: ${effectiveNavVehicle._measuredLPer100} ${
+                        activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L'
+                      }/100km · Aktif rota tüketimi: Ş.İçi ${effectiveNavVehicle.cityCons} / Ş.Dışı ${effectiveNavVehicle.highwayCons}`
+                    : `Aktif katalog tüketimi: Ş.İçi ${activeVehicle.cityCons} / Ş.Dışı ${activeVehicle.highwayCons} (Yakıt fişi veya sürüş kaydı ekledikçe gerçek ortalama çıkar)`}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-real-fuel-nav"
+                disabled={!effectiveNavVehicle._measuredLPer100}
+                onClick={() => onUpdateActiveVehicle({ useRealFuelInNav: !activeVehicle.useRealFuelInNav })}
+                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black shrink-0 transition disabled:opacity-40 ${
+                  effectiveNavVehicle._realFuelApplied
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'bg-sky-600 hover:bg-sky-500 text-white'
+                }`}
+              >
+                {effectiveNavVehicle._realFuelApplied ? 'Navigasyonda Aktif ✓' : 'Navigasyona Uygula'}
+              </button>
+            </div>
+          </div>
+
+          {/* VİTES ARALIKLARI, MOTOR DEVRİ (RPM) & SÜRÜŞ FİZİĞİ AYARLARI */}
+          <div
+            data-testid="vehicle-physics-card"
+            className={`p-3.5 rounded-2xl border space-y-2.5 ${
+              darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setShowPhysicsPanel((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 text-left"
+            >
+              <span className="text-xs font-black flex items-center gap-1.5 text-violet-400">
+                <Gauge className="w-4 h-4" /> Vites, Devir (RPM) &amp; Sürüş Fiziği
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300">
+                {TRANSMISSION_PROFILES[activePhysicsCfg.transmission]?.shortLabel || '6M'} ·{' '}
+                {SHIFT_STYLES[activePhysicsCfg.shiftStyle]?.label || 'Normal'}
+              </span>
+            </button>
+
+            {showPhysicsPanel && (
+              <div className="space-y-2.5 pt-1">
+                <div className="grid grid-cols-1 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold opacity-65 block mb-0.5 flex items-center gap-1">
+                      <Sliders className="w-3 h-3" /> Şanzıman / Vites Tipi
+                    </label>
+                    <select
+                      data-testid="physics-transmission-select"
+                      value={activePhysicsCfg.transmission}
+                      onChange={(e) => handleUpdatePhysics({ transmission: e.target.value })}
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none ${inputCls}`}
+                    >
+                      {Object.values(TRANSMISSION_PROFILES).map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {tp.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Vites Değiştirme Devri / Karakteri */}
+                  <div>
+                    <label className="text-[10px] font-bold opacity-65 block mb-1">
+                      Vites Değiştirme Devri &amp; Sürüş Karakteri
+                    </label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {Object.values(SHIFT_STYLES).map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => handleUpdatePhysics({ shiftStyle: st.id })}
+                          className={`py-1.5 px-1.5 rounded-xl text-[10px] font-black border text-center transition ${
+                            activePhysicsCfg.shiftStyle === st.id
+                              ? 'bg-violet-600 border-violet-400 text-white'
+                              : darkMode
+                              ? 'bg-slate-900 border-slate-800 text-slate-300'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <div>{st.label}</div>
+                          <div className="text-[8px] font-semibold opacity-75 truncate">{st.desc.split('(')[1]?.replace(')', '')}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Fizik Anahtarları */}
+                  <div className="grid grid-cols-3 gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => handleUpdatePhysics({ startStopEnabled: !activePhysicsCfg.startStopEnabled })}
+                      className={`py-1.5 px-1.5 rounded-xl font-extrabold border transition ${
+                        activePhysicsCfg.startStopEnabled
+                          ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
+                          : darkMode
+                          ? 'bg-slate-900 border-slate-800 text-slate-400'
+                          : 'bg-white border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      Start-Stop {activePhysicsCfg.startStopEnabled ? 'Açık' : 'Kapalı'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdatePhysics({ physicsEnabled: !activePhysicsCfg.physicsEnabled })}
+                      className={`py-1.5 px-1.5 rounded-xl font-extrabold border transition ${
+                        activePhysicsCfg.physicsEnabled
+                          ? 'bg-sky-600/20 border-sky-500/50 text-sky-300'
+                          : darkMode
+                          ? 'bg-slate-900 border-slate-800 text-slate-400'
+                          : 'bg-white border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      Dur-Kalk/Hız {activePhysicsCfg.physicsEnabled ? 'Açık' : 'Kapalı'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdatePhysics({ slopeEnabled: !activePhysicsCfg.slopeEnabled })}
+                      className={`py-1.5 px-1.5 rounded-xl font-extrabold border transition flex items-center justify-center gap-0.5 ${
+                        activePhysicsCfg.slopeEnabled
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                          : darkMode
+                          ? 'bg-slate-900 border-slate-800 text-slate-400'
+                          : 'bg-white border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <Mountain className="w-3 h-3" /> Eğim {activePhysicsCfg.slopeEnabled ? 'Açık' : 'Kapalı'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Vites Hız Aralıkları & Devir Bandı Tablosu */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-black opacity-75">
+                    Vites Hız Aralıkları &amp; İdeal Devir Bandı
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+                    {gearSpeedBands.map((b) => (
+                      <div
+                        key={b.gear}
+                        className={`px-2 py-1.5 rounded-xl border ${
+                          darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-black">
+                          <span className="text-violet-300">{b.gear}</span>
+                          <span className="tabular-nums text-emerald-400">
+                            {b.minKmh}–{b.maxKmh} km/s
+                          </span>
+                        </div>
+                        <div className="text-[9px] opacity-65 truncate mt-0.5">{b.rpmRange} · {b.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Canlı Fizik Senaryo Önizlemesi */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-black opacity-75">
+                    Anlık Fizik Tüketim Yorumu (Dur-Kalk · Hız · Yokuş)
+                  </div>
+                  <div className="grid grid-cols-5 gap-1 text-center text-[9px]">
+                    {physicsPreviewScenarios.map((sc) => (
+                      <div
+                        key={sc.label}
+                        className={`p-1.5 rounded-xl border ${
+                          darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="font-bold opacity-70 leading-tight truncate" title={sc.label}>
+                          {sc.label.split(' ')[0]}
+                        </div>
+                        <div className="text-[11px] font-black text-amber-400 tabular-nums mt-0.5">
+                          {sc.val}
+                        </div>
+                        <div className="text-[8px] opacity-60 tabular-nums">
+                          {sc.gear} · {sc.rpm > 0 ? `${(sc.rpm / 1000).toFixed(1)}k` : '0'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}

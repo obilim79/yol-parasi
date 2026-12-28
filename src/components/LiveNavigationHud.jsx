@@ -257,6 +257,7 @@ export default function LiveNavigationHud({
   trafficReport = null,
   trafficAhead = null,
   showTrafficLayer = true,
+  physicsTelemetry = null,
   bannerStep,
   nextAfterNextStep,
   distanceToNextEventKm,
@@ -815,6 +816,57 @@ export default function LiveNavigationHud({
                   </button>
                 </div>
               </div>
+
+              {/* Kompakt Anlık Sürüş Fiziği Şeridi (Vites · Devir · Anlık Tüketim · Eğim · Dur-Kalk) */}
+              {physicsTelemetry && (
+                <div
+                  data-testid="live-physics-telemetry"
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-white/[0.05] border border-white/10 text-[10px] font-bold text-slate-200"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 truncate">
+                    <span className="px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200 font-black tabular-nums shrink-0">
+                      {physicsTelemetry.gearLabel}
+                    </span>
+                    <span className="tabular-nums text-slate-300 shrink-0">
+                      {physicsTelemetry.rpm > 0
+                        ? `${physicsTelemetry.rpm.toLocaleString('tr-TR')} d/d`
+                        : 'Start-Stop'}
+                    </span>
+                    <span className="text-slate-500">·</span>
+                    <span className="tabular-nums text-amber-300 font-black shrink-0">
+                      {physicsTelemetry.isIdle
+                        ? `${physicsTelemetry.idleUnitsPerHour} ${physicsTelemetry.isEv ? 'kW' : 'L/sa'}`
+                        : `${physicsTelemetry.instantUnitsPer100} ${physicsTelemetry.isEv ? 'kWh' : 'L'}/100`}
+                    </span>
+                    {Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black tabular-nums shrink-0 ${
+                          physicsTelemetry.gradePct > 0
+                            ? 'bg-orange-500/25 text-orange-300'
+                            : 'bg-emerald-500/25 text-emerald-300'
+                        }`}
+                      >
+                        {physicsTelemetry.gradePct > 0 ? '↗' : '↘'} {physicsTelemetry.gradePct > 0 ? '+' : ''}
+                        %{physicsTelemetry.gradePct}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                      physicsTelemetry.activeTag?.includes('Yokuş') ||
+                      physicsTelemetry.activeTag?.includes('Dur-Kalk') ||
+                      physicsTelemetry.activeTag?.includes('Yüksek')
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : physicsTelemetry.activeTag?.includes('İniş') ||
+                          physicsTelemetry.activeTag === 'Ekonomik'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    {physicsTelemetry.activeTag}
+                  </span>
+                </div>
+              )}
 
               {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
               {!isRealGpsTracking && (

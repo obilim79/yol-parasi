@@ -151,7 +151,10 @@ export function normalizeVehicleRecord(v) {
       ...(v.tireInfo || {})
     },
     expenses: Array.isArray(v.expenses) ? v.expenses : defaults.expenses,
-    reminders: Array.isArray(v.reminders) ? v.reminders : defaults.reminders
+    reminders: Array.isArray(v.reminders) ? v.reminders : defaults.reminders,
+    tripLogs: Array.isArray(v.tripLogs) ? v.tripLogs : [],
+    useRealFuelInNav: Boolean(v.useRealFuelInNav),
+    physicsConfig: v.physicsConfig && typeof v.physicsConfig === 'object' ? v.physicsConfig : null
   };
 }
 
@@ -229,6 +232,13 @@ export function computeVehicleDrivvoAnalytics(vehicle) {
     }
   }
 
+  // Kayıtlı Sürüş Defteri (Navigasyon Geçmişi) istatistikleri
+  const tripLogs = [...(v.tripLogs || [])];
+  const totalTripKm = Number(tripLogs.reduce((s, t) => s + (Number(t.drivenKm) || 0), 0).toFixed(1));
+  const totalTripCost = Math.round(tripLogs.reduce((s, t) => s + (Number(t.actualCost) || 0), 0));
+  const totalTripLiters = Number(tripLogs.reduce((s, t) => s + (Number(t.fuelLiters) || 0), 0).toFixed(2));
+  const avgTripLPer100 = totalTripKm >= 1 && totalTripLiters > 0 ? Number(((totalTripLiters / totalTripKm) * 100).toFixed(2)) : null;
+
   // Bakım + masraf km başı tahmin
   const tireAging = computeVehicleTireAging(v);
   const maintPerKm = Number(((Number(v.maintenanceCost) || 11000) / Math.max(3000, Number(v.maintenanceIntervalKm) || 15000)).toFixed(2));
@@ -257,11 +267,48 @@ export function computeVehicleDrivvoAnalytics(vehicle) {
     realLPer100,
     realFuelCostPerKm,
     fuelSpanKm,
+    tripLogs,
+    tripCount: tripLogs.length,
+    totalTripKm,
+    totalTripCost,
+    totalTripLiters,
+    avgTripLPer100,
     tireAging,
     maintPerKm,
     totalRealPerKm: Number(((realFuelCostPerKm || 0) + tireAging.costPerKm + maintPerKm).toFixed(2)),
     reminders,
     urgentReminderCount
+  };
+}
+
+// Aracım bölümündeki Gerçek Yakıt Tüketimi (yakıt fişlerinden ölçülen) navigasyon & rota hesabına bağlanır
+export function resolveEffectiveVehicleForNav(vehicle) {
+  const v = normalizeVehicleRecord(vehicle);
+  const analytics = computeVehicleDrivvoAnalytics(v);
+  const measured = analytics.realLPer100 || analytics.avgTripLPer100 || null;
+  const catalogCity = Number(v.cityCons) || 6.5;
+  const catalogHwy = Number(v.highwayCons) || 4.8;
+  const catalogBlend = Math.max(0.5, catalogCity * 0.45 + catalogHwy * 0.55);
+
+  if (v.useRealFuelInNav && measured && measured > 0.4) {
+    const scale = Math.max(0.55, Math.min(1.85, measured / catalogBlend));
+    return {
+      ...v,
+      cityCons: Number((catalogCity * scale).toFixed(2)),
+      highwayCons: Number((catalogHwy * scale).toFixed(2)),
+      _realFuelApplied: true,
+      _measuredLPer100: measured,
+      _catalogCityCons: catalogCity,
+      _catalogHighwayCons: catalogHwy
+    };
+  }
+
+  return {
+    ...v,
+    _realFuelApplied: false,
+    _measuredLPer100: measured,
+    _catalogCityCons: catalogCity,
+    _catalogHighwayCons: catalogHwy
   };
 }
 
