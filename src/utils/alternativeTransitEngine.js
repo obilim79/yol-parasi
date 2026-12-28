@@ -323,6 +323,8 @@ export function generateSmartAlternatives({
   // Çıkış sokağı çevresi özeti (UI'da üstte "Çıkış Noktanda Neler Var?" kartı için)
   const originAnalysis = {
     streetLabel: fromStreetLabel,
+    isLiveOsm: Boolean(originCtx.isLiveOsm),
+    passingLines: originCtx.passingLines || [],
     busStop: {
       name: oBus.name,
       walkMeters: oBus.walkMeters,
@@ -334,10 +336,18 @@ export function generateSmartAlternatives({
       ),
       isLiveOsm: Boolean(oBus.isLiveOsm)
     },
+    nearbyBusStops: (originCtx.nearbyBusStops || [oBus]).map((st) => ({
+      name: st.name,
+      walkMeters: st.walkMeters,
+      walkMin: st.walkMin,
+      lines: st.lines || [],
+      isLiveOsm: Boolean(st.isLiveOsm)
+    })),
     metroStation: oMetro
       ? {
           name: oMetro.name,
           lineCode: oMetro.lineCode,
+          lines: oMetro.lines || [oMetro.lineCode].filter(Boolean),
           walkMeters: oMetro.walkMeters,
           walkMin: oMetro.walkMin,
           nextInMin: nextDepartureAfter(startMin + oMetro.walkMin, mainMetroLine.freqMin).waitMin,
@@ -347,6 +357,14 @@ export function generateSmartAlternatives({
           isLiveOsm: Boolean(oMetro.isLiveOsm)
         }
       : null,
+    nearbyMetroStations: (originCtx.nearbyMetroStations || (oMetro ? [oMetro] : [])).map((st) => ({
+      name: st.name,
+      lineCode: st.lineCode,
+      lines: st.lines || [st.lineCode].filter(Boolean),
+      walkMeters: st.walkMeters,
+      walkMin: st.walkMin,
+      isLiveOsm: Boolean(st.isLiveOsm)
+    })),
     minibusStop: {
       name: oMinibus.name,
       lineName: oMinibus.lineName,

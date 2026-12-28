@@ -982,64 +982,242 @@ export async function fetchNearbyTransitStops(lat, lng) {
     return { busStops: [], metroStations: [], ferryPiers: [], source: 'invalid' };
   }
 
-  const cacheKey = `stops:${nLat.toFixed(3)},${nLng.toFixed(3)}`;
+  const cacheKey = `stops_v3:${nLat.toFixed(3)},${nLng.toFixed(3)}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  const query = `[out:json][timeout:4];(
-    node["highway"="bus_stop"](around:900,${nLat},${nLng});
-    node["public_transport"="platform"]["bus"="yes"](around:900,${nLat},${nLng});
-    node["railway"~"station|subway_entrance|tram_stop"](around:1800,${nLat},${nLng});
-    node["amenity"="ferry_terminal"](around:2500,${nLat},${nLng});
-  );out body 30;`;
+  const query = `[out:json][timeout:6];(
+    node["highway"="bus_stop"](around:1000,${nLat.toFixed(5)},${nLng.toFixed(5)});
+    node["public_transport"~"platform|stop_position"]["bus"="yes"](around:1000,${nLat.toFixed(5)},${nLng.toFixed(5)});
+    node["railway"~"station|halt|tram_stop"](around:2400,${nLat.toFixed(5)},${nLng.toFixed(5)});
+    node["station"="subway"](around:2400,${nLat.toFixed(5)},${nLng.toFixed(5)});
+    node["amenity"="ferry_terminal"](around:3000,${nLat.toFixed(5)},${nLng.toFixed(5)});
+  )->.stops;
+  .stops out body 45;
+  rel(bn.stops)["type"="route"]["route"~"bus|subway|tram|light_rail|train|ferry|share_taxi|minibus"];
+  out body 70;`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3800);
-  try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'text/plain;charset=UTF-8',
-        'User-Agent': USER_AGENT
-      },
-      body: query
-    });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const elements = Array.isArray(data?.elements) ? data.elements : [];
+  const mirrors = [
+    'https://overpass.openstreetmap.fr/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
+  ];
 
-    const busStops = [];
-    const metroStations = [];
-    const ferryPiers = [];
+  const haversineM = (aLat, aLng, bLat, bLng) => {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(bLat - aLat);
+    const dLng = toRad(bLng - aLng);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
 
-    for (const el of elements) {
-      if (!el?.tags?.name || !Number.isFinite(el.lat) || !Number.isFinite(el.lon)) continue;
-      const item = {
-        id: String(el.id),
-        name: el.tags.name,
-        lat: Number(el.lat.toFixed(6)),
-        lng: Number(el.lon.toFixed(6)),
-        lines: el.tags.route_ref
-          ? el.tags.route_ref.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
-          : []
+  for (const endpoint of mirrors) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': USER_AGENT
+        },
+        body: `data=${encodeURIComponent(query)}`
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      const elements = Array.isArray(data?.elements) ? data.elements : [];
+
+      const memberRoutes = new Map();
+      const allPassingRoutes = new Map();
+      for (const el of elements) {
+        if (el?.type !== 'relation') continue;
+        const t = el.tags || {};
+        const ref = (t.ref || t.short_name || t.name || '').trim();
+        if (!ref) continue;
+        const shortRef = ref.length > 18 ? (t.ref || ref.split(':')[0].trim()).slice(0, 18) : ref;
+        if (!shortRef) continue;
+        if (!allPassingRoutes.has(shortRef)) {
+          allPassingRoutes.set(shortRef, {
+            ref: shortRef,
+            name: t.name || shortRef,
+            routeType: t.route || ''
+          });
+        }
+        for (const m of el.members || []) {
+          const k1 = `${m.type}:${m.ref}`;
+          if (!memberRoutes.has(k1)) memberRoutes.set(k1, new Set());
+          memberRoutes.get(k1).add(shortRef);
+          const k2 = String(m.ref);
+          if (!memberRoutes.has(k2)) memberRoutes.set(k2, new Set());
+          memberRoutes.get(k2).add(shortRef);
+        }
+      }
+
+      const rawBus = [];
+      const rawMetro = [];
+      const rawFerry = [];
+      const cleanRefs = (raw) =>
+        raw
+          ? String(raw)
+              .split(/[;,/|]/)
+              .map((s) => s.trim())
+              .filter((s) => s.length > 0 && s.length <= 18)
+          : [];
+
+      for (const el of elements) {
+        if (el?.type !== 'node' && el?.type !== 'way') continue;
+        const eLat = Number.isFinite(el.lat) ? el.lat : el.center?.lat;
+        const eLng = Number.isFinite(el.lon) ? el.lon : el.center?.lon;
+        if (!Number.isFinite(eLat) || !Number.isFinite(eLng)) continue;
+        const t = el.tags || {};
+        const rawName = (t.name || t['name:tr'] || '').trim();
+        if (t.railway === 'subway_entrance' && !rawName) continue;
+
+        const isFerry = t.amenity === 'ferry_terminal' || t.ferry === 'yes';
+        const isMetro =
+          Boolean(t.railway && /station|halt|subway_entrance|tram_stop/i.test(t.railway)) ||
+          t.station === 'subway' ||
+          t.subway === 'yes' ||
+          t.tram === 'yes';
+        const isBus =
+          t.highway === 'bus_stop' ||
+          t.bus === 'yes' ||
+          (t.public_transport && /platform|stop_position/i.test(t.public_transport) && !isMetro && !isFerry);
+        if (!isFerry && !isMetro && !isBus) continue;
+
+        const lineSet = new Set([
+          ...cleanRefs(t.route_ref),
+          ...cleanRefs(t.bus_routes),
+          ...cleanRefs(t.lines),
+          ...(isMetro ? cleanRefs(t.ref) : [])
+        ]);
+        const r1 = memberRoutes.get(`${el.type}:${el.id}`);
+        if (r1) r1.forEach((c) => lineSet.add(c));
+        const r2 = memberRoutes.get(String(el.id));
+        if (r2) r2.forEach((c) => lineSet.add(c));
+
+        if (!rawName && lineSet.size === 0 && !t.highway) continue;
+
+        const name =
+          rawName ||
+          (isMetro ? 'Metro / Tramvay İstasyonu' : isFerry ? 'Vapur İskelesi' : 'Otobüs Durağı');
+
+        const airMeters = Math.round(haversineM(nLat, nLng, eLat, eLng));
+        const walkMeters = Math.max(30, Math.round(airMeters * 1.24));
+        const item = {
+          id: String(el.id),
+          name,
+          lat: Number(eLat.toFixed(6)),
+          lng: Number(eLng.toFixed(6)),
+          airMeters,
+          walkMeters,
+          walkMin: Math.max(1, Math.round(walkMeters / 78)),
+          lines: [...lineSet].slice(0, 12),
+          lineCode: [...lineSet][0] || '',
+          isLiveOsm: true
+        };
+        if (isFerry) rawFerry.push(item);
+        else if (isMetro) rawMetro.push(item);
+        else rawBus.push(item);
+      }
+
+      const dedupe = (arr, limit) => {
+        const sorted = [...arr].sort((a, b) => a.airMeters - b.airMeters);
+        const out = [];
+        for (const st of sorted) {
+          const norm = st.name.toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+          const ex = out.find(
+            (o) =>
+              o.name.toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim() === norm &&
+              haversineM(o.lat, o.lng, st.lat, st.lng) <= 220
+          );
+          if (ex) {
+            ex.lines = [...new Set([...ex.lines, ...st.lines])].slice(0, 12);
+            if (!ex.lineCode && ex.lines[0]) ex.lineCode = ex.lines[0];
+          } else {
+            out.push({ ...st });
+          }
+          if (out.length >= limit) break;
+        }
+        return out;
       };
-      if (el.tags.amenity === 'ferry_terminal') {
-        ferryPiers.push(item);
-      } else if (el.tags.railway) {
-        metroStations.push(item);
-      } else {
-        busStops.push(item);
+
+      const payload = {
+        busStops: dedupe(rawBus, 8),
+        metroStations: dedupe(rawMetro, 6),
+        ferryPiers: dedupe(rawFerry, 4),
+        passingRoutes: [...allPassingRoutes.values()].slice(0, 24),
+        source: 'overpass'
+      };
+      if (payload.busStops.length + payload.metroStations.length + payload.ferryPiers.length > 0) {
+        return setCached(cacheKey, payload);
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  // Overpass aynaları meşgulse ArcGIS canlı istasyon sorgusuna düş
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const url = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?category=${encodeURIComponent(
+      'Subway Station,Metro Station,Train Station,Light Rail,Tram,Ferry'
+    )}&location=${nLng.toFixed(5)},${nLat.toFixed(5)}&maxLocations=10&outFields=PlaceName,Type&f=json`;
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': USER_AGENT } });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = await res.json();
+      const metroStations = [];
+      const ferryPiers = [];
+      for (const c of json?.candidates || []) {
+        const eLat = Number(c?.location?.y);
+        const eLng = Number(c?.location?.x);
+        const name = String(c?.attributes?.PlaceName || c?.address || '').trim();
+        const type = String(c?.attributes?.Type || '').toLowerCase();
+        if (!name || !Number.isFinite(eLat) || !Number.isFinite(eLng)) continue;
+        const airMeters = Math.round(haversineM(nLat, nLng, eLat, eLng));
+        if (airMeters > 4500) continue;
+        const walkMeters = Math.max(40, Math.round(airMeters * 1.24));
+        const item = {
+          id: `arc_${eLat.toFixed(4)}_${eLng.toFixed(4)}`,
+          name: /istasyon|metro|tram|gar|iskele/i.test(name) ? name : `${name} İstasyonu`,
+          lat: Number(eLat.toFixed(6)),
+          lng: Number(eLng.toFixed(6)),
+          airMeters,
+          walkMeters,
+          walkMin: Math.max(1, Math.round(walkMeters / 78)),
+          lines: [],
+          lineCode: '',
+          isLiveOsm: true
+        };
+        if (type.includes('ferry')) ferryPiers.push(item);
+        else if (type.includes('metro') || type.includes('subway') || type.includes('tram') || type.includes('light')) {
+          metroStations.push(item);
+        }
+      }
+      if (metroStations.length + ferryPiers.length > 0) {
+        return setCached(cacheKey, {
+          busStops: [],
+          metroStations: metroStations.sort((a, b) => a.airMeters - b.airMeters).slice(0, 6),
+          ferryPiers: ferryPiers.sort((a, b) => a.airMeters - b.airMeters).slice(0, 3),
+          passingRoutes: [],
+          source: 'arcgis'
+        });
       }
     }
-
-    const payload = { busStops, metroStations, ferryPiers, source: 'overpass' };
-    return setCached(cacheKey, payload);
   } catch {
-    clearTimeout(timer);
-    return { busStops: [], metroStations: [], ferryPiers: [], source: 'fallback' };
+    // ignore
   }
+
+  return { busStops: [], metroStations: [], ferryPiers: [], passingRoutes: [], source: 'fallback' };
 }
 
 

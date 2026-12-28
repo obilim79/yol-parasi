@@ -187,59 +187,148 @@ export default function AlternativeRoutesPanel({
         <div className={`p-2.5 rounded-2xl border space-y-2 ${cardBg}`}>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-              Çıkış Sokağında Yakın Ulaşım ({oa.streetLabel.split(',')[0]})
+              Çıkış Sokağında Yakın Duraklar &amp; Hatlar ({oa.streetLabel.split(',')[0]})
             </span>
-            {nearbyLoading && <span className="text-[9px] text-sky-400 animate-pulse">Duraklar taranıyor...</span>}
+            {nearbyLoading ? (
+              <span className="text-[9px] text-sky-400 animate-pulse shrink-0">Duraklar taranıyor...</span>
+            ) : oa.isLiveOsm ? (
+              <span className="text-[8px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-black shrink-0">
+                Canlı OSM
+              </span>
+            ) : null}
           </div>
 
           <div className="grid grid-cols-1 gap-1.5">
-            {/* En Yakın Otobüs */}
-            <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Bus className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[11px] font-extrabold truncate">
-                    {oa.busStop.name}
-                    {oa.busStop.isLiveOsm && (
-                      <span className="ml-1 text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
-                        OSM
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[9px] text-slate-400 truncate">
-                    Hatlar: <span className="text-blue-300 font-bold">{oa.busStop.lines.join(', ')}</span> · Sonraki:{' '}
-                    <span className="text-white font-bold">
-                      {oa.busStop.nextClock} ({oa.busStop.nextInMin} dk)
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <span className="text-[10px] font-black text-emerald-400 shrink-0">
-                {oa.busStop.walkMeters} m ({oa.busStop.walkMin} dk)
-              </span>
-            </div>
-
-            {/* En Yakın Metro / Raylı */}
-            {oa.metroStation && (
-              <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
+            {/* En Yakın Otobüs Durağı */}
+            <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Train className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <Bus className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-[11px] font-extrabold truncate">{oa.metroStation.name}</div>
+                    <div className="text-[11px] font-extrabold truncate">
+                      {oa.busStop.name}
+                      {oa.busStop.isLiveOsm && (
+                        <span className="ml-1 text-[8px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                          OSM
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[9px] text-slate-400 truncate">
-                      Hat: <span className="text-cyan-300 font-bold">{oa.metroStation.lineCode}</span> · Sonraki:{' '}
+                      Hatlar:{' '}
+                      <span className="text-blue-300 font-bold">
+                        {(oa.busStop.lines || []).join(', ')}
+                      </span>{' '}
+                      · Sonraki:{' '}
                       <span className="text-white font-bold">
-                        {oa.metroStation.nextClock} ({oa.metroStation.nextInMin} dk)
+                        {oa.busStop.nextClock} ({oa.busStop.nextInMin} dk)
                       </span>
                     </div>
                   </div>
                 </div>
-                <span className="text-[10px] font-black text-cyan-300 shrink-0">
-                  {oa.metroStation.walkMeters >= 1000
-                    ? `${(oa.metroStation.walkMeters / 1000).toFixed(1)} km`
-                    : `${oa.metroStation.walkMeters} m`}{' '}
-                  ({oa.metroStation.walkMin} dk)
+                <span className="text-[10px] font-black text-emerald-400 shrink-0">
+                  {oa.busStop.walkMeters} m ({oa.busStop.walkMin} dk)
                 </span>
+              </div>
+
+              {/* Yakındaki Diğer Otobüs Durakları & Geçen Hatlar */}
+              {Array.isArray(oa.nearbyBusStops) && oa.nearbyBusStops.length > 1 && (
+                <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                  {oa.nearbyBusStops.slice(1, 4).map((st, idx) => (
+                    <div
+                      key={`${st.name}_${idx}`}
+                      className="flex items-center justify-between gap-2 text-[9px] text-slate-300"
+                    >
+                      <span className="truncate">
+                        • <b className="text-slate-200">{st.name}</b>
+                        {st.lines?.length > 0 && (
+                          <span className="text-blue-300 ml-1">({st.lines.slice(0, 5).join(', ')})</span>
+                        )}
+                      </span>
+                      <span className="text-slate-400 font-bold shrink-0">
+                        {st.walkMeters} m ({st.walkMin} dk)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* En Yakın Metro / Raylı */}
+            {oa.metroStation && (
+              <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Train className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold truncate">
+                        {oa.metroStation.name}
+                        {oa.metroStation.isLiveOsm && (
+                          <span className="ml-1 text-[8px] px-1 py-0.5 rounded bg-cyan-500/20 text-cyan-300">
+                            OSM
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[9px] text-slate-400 truncate">
+                        Hat:{' '}
+                        <span className="text-cyan-300 font-bold">
+                          {(oa.metroStation.lines && oa.metroStation.lines.length > 0
+                            ? oa.metroStation.lines
+                            : [oa.metroStation.lineCode]
+                          ).join(', ')}
+                        </span>{' '}
+                        · Sonraki:{' '}
+                        <span className="text-white font-bold">
+                          {oa.metroStation.nextClock} ({oa.metroStation.nextInMin} dk)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black text-cyan-300 shrink-0">
+                    {oa.metroStation.walkMeters >= 1000
+                      ? `${(oa.metroStation.walkMeters / 1000).toFixed(1)} km`
+                      : `${oa.metroStation.walkMeters} m`}{' '}
+                    ({oa.metroStation.walkMin} dk)
+                  </span>
+                </div>
+
+                {/* Yakındaki Diğer Metro / Tramvay İstasyonları */}
+                {Array.isArray(oa.nearbyMetroStations) && oa.nearbyMetroStations.length > 1 && (
+                  <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                    {oa.nearbyMetroStations.slice(1, 3).map((st, idx) => (
+                      <div
+                        key={`${st.name}_${idx}`}
+                        className="flex items-center justify-between gap-2 text-[9px] text-slate-300"
+                      >
+                        <span className="truncate">
+                          • <b className="text-slate-200">{st.name}</b>
+                          <span className="text-cyan-300 ml-1">
+                            ({(st.lines?.length ? st.lines : [st.lineCode]).filter(Boolean).join(', ')})
+                          </span>
+                        </span>
+                        <span className="text-slate-400 font-bold shrink-0">
+                          {st.walkMeters >= 1000
+                            ? `${(st.walkMeters / 1000).toFixed(1)} km`
+                            : `${st.walkMeters} m`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Yakın Duraklardan Geçen Hat Kodları Rozetleri */}
+            {Array.isArray(oa.passingLines) && oa.passingLines.length > 0 && (
+              <div className="px-2.5 py-1.5 rounded-xl bg-slate-900/75 border border-slate-800/80 flex flex-wrap items-center gap-1">
+                <span className="text-[9px] font-black text-slate-400 mr-1">Geçen Hatlar:</span>
+                {oa.passingLines.slice(0, 10).map((code) => (
+                  <span
+                    key={code}
+                    className="px-1.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] font-black"
+                  >
+                    {code}
+                  </span>
+                ))}
               </div>
             )}
 

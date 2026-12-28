@@ -104,6 +104,11 @@ import {
   fetchLiveRoadContextAround,
   resolveLiveRoadHudContext
 } from './utils/roadSignsService';
+import { fetchNearbyTransitClient } from './utils/nearbyTransitService';
+import {
+  analyzeRouteTraffic,
+  findAheadTrafficAlert
+} from './utils/trafficService';
 
 function formatDurationTr(min) {
   const m = Math.max(1, Math.round(min || 0));
@@ -347,7 +352,8 @@ export default function App() {
   const [customUrbanFares, setCustomUrbanFares] = useState({});
   const [navSourceMode, setNavSourceMode] = useState('standard'); // 'standard' | 'alternatif'
 
-  // CANLI TARİFE & FİYAT VERİLERİ
+  // CANLI TARİFE, TRAFİK & FİYAT VERİLERİ
+  const [showTrafficLayer, setShowTrafficLayer] = useState(true);
   const [tariffCity, setTariffCity] = useState('Bursa');
   const [liveProvinceFuels, setLiveProvinceFuels] = useState(() => ({ ...PROVINCE_FUEL_OVERRIDES }));
   const [fuelPrices, setFuelPrices] = useState({ ...DEFAULT_FUEL_PRICES });
@@ -361,7 +367,7 @@ export default function App() {
     allLive: false,
     liveCount: 0,
     liveModules: [],
-    sourceName: '26 Aralık 2026 Doğrulanmış 5 Büyük İl Tarifesi',
+    sourceName: '28 Aralık 2026 Güncel Akaryakıt & 5 Büyük İl Tarifesi',
     fetchedAt: new Date().toISOString()
   });
 
@@ -538,16 +544,16 @@ export default function App() {
             fetchedAt: data.fetchedAt || new Date().toISOString()
           });
           if (force) {
-            const modText = liveModules.length > 0 ? liveModules.join(', ') : '26 Ara 2026 güncel';
+            const modText = liveModules.length > 0 ? liveModules.join(', ') : '28 Ara 2026 güncel';
             showToast(
               'ok',
-              `5 büyük il tarifeleri kontrol edildi (${liveCount}/5 il canlı · ${modText}).`
+              `5 büyük il & akaryakıt tarifeleri kontrol edildi (${liveCount}/5 il canlı · ${modText}).`
             );
           }
           return;
         }
       } catch {
-        // Statik dağıtımda (Vercel vb.) doğrulanmış 26 Aralık 2026 5 büyük il tarifeleri aktif
+        // Statik dağıtımda (Vercel vb.) doğrulanmış 28 Aralık 2026 akaryakıt & 5 büyük il tarifeleri aktif
       }
       if (force) {
         const refFuel = PROVINCE_FUEL_OVERRIDES[fromPoint.province] || DEFAULT_FUEL_PRICES;
@@ -560,13 +566,13 @@ export default function App() {
       setPriceSyncState((p) => ({
         ...p,
         loading: false,
-        sourceName: '26 Aralık 2026 Doğrulanmış 5 Büyük İl Tarifesi (İST·ANK·İZM·BRS·ANT)',
+        sourceName: '28 Aralık 2026 Güncel Akaryakıt & 5 Büyük İl Tarifesi',
         fetchedAt: new Date().toISOString()
       }));
       if (force) {
         showToast(
           'ok',
-          '5 büyük il (İstanbul, Ankara, İzmir, Bursa, Antalya) 26 Aralık 2026 tarifeleri kontrol edildi ve güncellendi.'
+          '28 Aralık 2026 güncel akaryakıt ve 5 büyük il (İST·ANK·İZM·BRS·ANT) tarifeleri kontrol edildi.'
         );
       }
     },
@@ -845,19 +851,15 @@ export default function App() {
     [calculationResult.options, selectedModeId]
   );
 
-  // ÇIKIŞ & VARIŞ SOKAKLARINDAKİ GERÇEK DURAKLARI TARA (/api/transit/nearby)
+  // ÇIKIŞ & VARIŞ SOKAKLARINDAKİ GERÇEK OTOBÜS/METRO DURAKLARINI & GEÇEN HATLARI TARA (Backend + Doğrudan Overpass Yedeği)
   useEffect(() => {
     let cancelled = false;
     const fetchStops = async () => {
       setNearbyStopsLoading(true);
       try {
         const [r1, r2] = await Promise.all([
-          fetch(`/api/transit/nearby?lat=${fromPoint.lat}&lng=${fromPoint.lng}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null),
-          fetch(`/api/transit/nearby?lat=${toPoint.lat}&lng=${toPoint.lng}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
+          fetchNearbyTransitClient(fromPoint.lat, fromPoint.lng).catch(() => null),
+          fetchNearbyTransitClient(toPoint.lat, toPoint.lng).catch(() => null)
         ]);
         if (!cancelled) {
           setOriginLiveStops(r1);
@@ -983,7 +985,7 @@ export default function App() {
         city,
         cardName: data.cardName,
         agency: data.agency,
-        updatedLabel: data.updatedLabel || '26 Ara 2026',
+        updatedLabel: data.updatedLabel || '28 Ara 2026',
         fullFare,
         studentFare,
         transferFare,
@@ -1210,6 +1212,72 @@ export default function App() {
       osmRoadSnapshot
     ]
   );
+
+  // RENK KODLU TRAFİK DURUMU, SIKIŞMA, BEKLEME & GECİKME ANALİZİ (Mavi/Yeşil/Sarı/Kırmızı)
+  const liveSpeedBucket = isRealGpsTracking ? Math.floor((Number(liveSpeedKmh) || 0) / 8) : 0;
+  const kmBucket = isNavigating ? Math.floor((Number(currentKm) || 0) * 2) : 0;
+  const routeTrafficReport = useMemo(() => {
+    if (isFreeDrive || isAlternatifActive) return null;
+    const activePoly =
+      Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2
+        ? itinerary.polyline
+        : osrmData.polyline;
+    return analyzeRouteTraffic({
+      polyline: activePoly,
+      steps: itinerary?.steps || osrmData.steps || [],
+      totalDistanceKm: itinerary?.totalDistanceKm || osrmData.distanceKm || 10,
+      totalDurationMin: itinerary?.totalDurationMin || osrmData.durationMin || 15,
+      trafficLevel,
+      fromCity: fromPoint.province,
+      toCity: toPoint.province,
+      liveSpeedKmh: isRealGpsTracking ? liveSpeedKmh : 0,
+      currentKm,
+      isRealGpsTracking,
+      isNavigating
+    });
+  }, [
+    isFreeDrive,
+    isAlternatifActive,
+    itinerary?.polyline,
+    itinerary?.steps,
+    itinerary?.totalDistanceKm,
+    itinerary?.totalDurationMin,
+    osrmData.polyline,
+    osrmData.steps,
+    osrmData.distanceKm,
+    osrmData.durationMin,
+    trafficLevel,
+    fromPoint.province,
+    toPoint.province,
+    isRealGpsTracking,
+    isNavigating,
+    liveSpeedBucket,
+    kmBucket
+  ]);
+
+  const trafficAheadAlert = useMemo(
+    () => (isNavigating && !isFreeDrive && showTrafficLayer ? findAheadTrafficAlert(routeTrafficReport, currentKm) : null),
+    [isNavigating, isFreeDrive, showTrafficLayer, routeTrafficReport, kmBucket]
+  );
+
+  const remainingTrafficDelayMin = useMemo(() => {
+    if (!showTrafficLayer || !routeTrafficReport?.segments?.length || isFreeDrive) return 0;
+    let remDelay = 0;
+    for (const seg of routeTrafficReport.segments) {
+      if (seg.endKm <= currentKm) continue;
+      if (seg.startKm >= currentKm) {
+        remDelay += Number(seg.delayMin) || 0;
+      } else {
+        const span = Math.max(0.05, seg.endKm - seg.startKm);
+        const remFrac = Math.max(0, Math.min(1, (seg.endKm - currentKm) / span));
+        remDelay += (Number(seg.delayMin) || 0) * remFrac;
+      }
+    }
+    return Math.round(remDelay);
+  }, [showTrafficLayer, routeTrafficReport, currentKm, isFreeDrive]);
+
+  const effectiveRemainingMin =
+    (Number(telemetry?.remainingMin) || 0) + (showTrafficLayer ? remainingTrafficDelayMin : 0);
 
   // Rota veya mod değiştiğinde rota konumunu sıfırla (NOT: Gerçek GPS odometresi & gerçekleşen maliyet ASLA sıfırlanmaz!)
   useEffect(() => {
@@ -1694,19 +1762,21 @@ export default function App() {
 
         const curItin = itineraryRef.current;
 
-        // 2b. Gidilen gerçek km'yi ve seçili aracın anlık yakıt/taksimetre maliyetini sürekli ekle!
+        // 2b. Gidilen gerçek km'yi ve seçili aracın anlık yakıt/taksimetre maliyetini sürekli ekle (şehir içi / şehir dışı + dur-kalk ayrı!)
         if (validMovedKm > 0) {
           const vehRates = activeVehicleRatesRef.current;
           const cr = isFreeDriveRef.current ? null : curItin?.continuousRate;
           const fallbackUrban = vehRates?.perKmUrban || 4.5;
           const fallbackHwy = vehRates?.perKmHighway || 3.4;
-          const perKmRate = cr
+          const basePerKm = cr
             ? kmh <= 60
               ? Number(cr.perKmUrban) || fallbackUrban
               : Number(cr.perKmHighway) || fallbackHwy
             : kmh <= 60
             ? fallbackUrban
             : fallbackHwy;
+          // Dur-kalk sıkışık trafikte (<=22 km/s) gerçekçi %18 ek tüketim uygula
+          const perKmRate = kmh > 0 && kmh <= 22 ? basePerKm * 1.18 : basePerKm;
 
           const deltaCost = validMovedKm * perKmRate;
           setGpsOdometerKm((prev) => Number((prev + validMovedKm).toFixed(3)));
@@ -2322,6 +2392,10 @@ export default function App() {
         isNavigating={isNavigating}
         isFreeDrive={isFreeDrive}
         gpsDrivenTrail={gpsDrivenTrail}
+        showTrafficLayer={showTrafficLayer}
+        onToggleTrafficLayer={() => setShowTrafficLayer((v) => !v)}
+        trafficReport={routeTrafficReport}
+        currentKm={currentKm}
         vehicleType={activeVehicle.vehicleType}
         activeModeId={
           isAlternatifActive ? activeSmartAlternative?.itinerary?.modeId || 'alt_transit' : activeOption?.id || 'car_highway'
@@ -2718,6 +2792,87 @@ export default function App() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {/* CANLI TRAFİK DURUMU (MAVİ/YEŞİL/SARI/KIRMIZI + BEKLEME) & ŞEHİR İÇİ / DIŞI TÜKETİM ÖZETİ */}
+                {routeTrafficReport && routeTrafficReport.segments.length > 0 && (
+                  <div
+                    data-testid="route-traffic-summary"
+                    className={`p-2.5 rounded-2xl border space-y-1.5 ${
+                      darkMode ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-black flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            routeTrafficReport.overallTone === 'red'
+                              ? 'bg-red-500 animate-pulse'
+                              : routeTrafficReport.overallTone === 'yellow'
+                              ? 'bg-yellow-400'
+                              : routeTrafficReport.overallTone === 'blue'
+                              ? 'bg-sky-400'
+                              : 'bg-emerald-400'
+                          }`}
+                        />
+                        <span>Trafik: {routeTrafficReport.summaryLabel}</span>
+                        {routeTrafficReport.totalWaitMin > 0 && (
+                          <span className="opacity-70 font-bold">
+                            · ~{routeTrafficReport.totalWaitMin} dk bekleme
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowTrafficLayer((v) => !v)}
+                        className={`px-1.5 py-0.5 rounded-md text-[9px] font-black border transition ${
+                          showTrafficLayer
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                            : darkMode
+                            ? 'bg-slate-900 border-slate-700 text-slate-400'
+                            : 'bg-white border-slate-300 text-slate-600'
+                        }`}
+                      >
+                        {showTrafficLayer ? 'Haritada Açık' : 'Haritada Kapalı'}
+                      </button>
+                    </div>
+
+                    {/* Mavi / Yeşil / Sarı / Kırmızı Segmentli Trafik Şeridi */}
+                    <div className="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-800">
+                      {routeTrafficReport.segments.map((seg) => (
+                        <div
+                          key={seg.id}
+                          style={{
+                            width: `${Math.max(3, seg.endPct - seg.startPct)}%`,
+                            backgroundColor: seg.color
+                          }}
+                          title={`${seg.roadName}: ${seg.label}${seg.delayMin > 0 ? ` (+${seg.delayMin} dk)` : ''}`}
+                          className="h-full"
+                        />
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[9px] opacity-75 flex-wrap">
+                      <span className="flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-sky-400" /> Açık
+                        </span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Akıcı
+                        </span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-yellow-400" /> Yoğun
+                        </span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-500" /> Sıkışık
+                        </span>
+                      </span>
+                      <span className="font-bold tabular-nums">
+                        Ş.İçi: <b>{calculationResult.effCityCons}</b> · Ş.Dışı:{' '}
+                        <b>{calculationResult.effHwyCons}</b> {calculationResult.unitSymbol}/100km
+                      </span>
                     </div>
                   </div>
                 )}
@@ -3517,6 +3672,9 @@ export default function App() {
           activeVehicleName={activeVehicle.nickname || `${activeVehicle.brand} ${activeVehicle.model}`}
           freeDriveElapsedMin={freeDriveElapsedMin}
           freeDrivePerKmRate={activeVehicleRates.avgPerKm}
+          trafficReport={routeTrafficReport}
+          trafficAhead={trafficAheadAlert}
+          showTrafficLayer={showTrafficLayer}
           bannerStep={bannerStep}
           nextAfterNextStep={nextAfterNextStep}
           distanceToNextEventKm={telemetry.distanceToNextEventKm}
@@ -3528,7 +3686,7 @@ export default function App() {
           plannedEstimateCost={lockedPlannedCost}
           effectiveDrivenKm={effectiveDrivenKm}
           remainingKm={telemetry.remainingKm}
-          remainingMin={telemetry.remainingMin}
+          remainingMin={effectiveRemainingMin}
           progressPct={effectiveProgressPct}
           currentKm={currentKm}
           totalDistanceKm={itinerary.totalDistanceKm}

@@ -9,7 +9,7 @@ export const URBAN_TRANSIT_DATABASE = {
   İstanbul: {
     cardName: 'İstanbulkart',
     agency: 'İETT / Metro İstanbul / Şehir Hatları',
-    updatedLabel: '26 Ara 2026',
+    updatedLabel: '28 Ara 2026',
     transferRule: '120 dk içinde 5 aktarmaya kadar indirimli (1. aktarma 33,05 ₺)',
     fares: {
       metroFull: 46.2,
@@ -65,7 +65,7 @@ export const URBAN_TRANSIT_DATABASE = {
   Bursa: {
     cardName: 'BursaKart (BURULAŞ)',
     agency: 'BURULAŞ (BursaRay / Otobüs / BUDO)',
-    updatedLabel: '26 Ara 2026',
+    updatedLabel: '28 Ara 2026',
     transferRule: '75 dk içinde 1. aktarma indirimli (25 ₺)',
     fares: {
       metroFull: 50.0,
@@ -115,7 +115,7 @@ export const URBAN_TRANSIT_DATABASE = {
   Ankara: {
     cardName: 'BaşkentKart (EGO)',
     agency: 'EGO Genel Müdürlüğü (Metro / Ankaray / Otobüs)',
-    updatedLabel: '26 Ara 2026',
+    updatedLabel: '28 Ara 2026',
     transferRule: '75 dk içinde 2 aktarmaya kadar indirimli (20 ₺)',
     fares: {
       metroFull: 40.0, // 23 Ağustos 2026 EGO tarifesi
@@ -160,7 +160,7 @@ export const URBAN_TRANSIT_DATABASE = {
   İzmir: {
     cardName: 'İzmirim Kart (ESHOT / İZDENİZ)',
     agency: 'ESHOT / İzmir Metro / İZDENİZ / İZBAN',
-    updatedLabel: '26 Ara 2026',
+    updatedLabel: '28 Ara 2026',
     transferRule: '90 dakika içinde tüm aktarmalar ÜCRETSİZ (0 ₺)!',
     fares: {
       metroFull: 40.0, // 1 Nisan 2026 İzmir Büyükşehir tarifesi
@@ -207,7 +207,7 @@ export const URBAN_TRANSIT_DATABASE = {
   Antalya: {
     cardName: 'AntalyaKart (AntRay / ABB)',
     agency: 'Antalya Büyükşehir Belediyesi (AntRay / Otobüs)',
-    updatedLabel: '26 Ara 2026',
+    updatedLabel: '28 Ara 2026',
     transferRule: '60 dk içinde 1. aktarma indirimli (21 ₺) · Temassız kredi kartı 54 ₺',
     fares: {
       metroFull: 42.0, // Mayıs/Ekim 2026 AntalyaKart güncel tarifesi
@@ -422,6 +422,26 @@ export const CITY_TRANSIT_STOPS = {
       { name: 'Bostanlı Vapur İskelesi (İZDENİZ)', lineCode: 'İZ-BK', lat: 38.4542, lng: 27.0955 },
       { name: 'Alsancak Vapur İskelesi (İZDENİZ)', lineCode: 'İZ-AK', lat: 38.4385, lng: 27.1412 }
     ]
+  },
+
+  Antalya: {
+    metroStations: [
+      { name: 'Meydan AntRay T1A/T1B İstasyonu', lineCode: 'T1A', lines: ['T1A', 'T1B'], lat: 36.8902, lng: 30.7295 },
+      { name: 'Muratpaşa / Kapalıyol AntRay İstasyonu', lineCode: 'T1A', lines: ['T1A', 'T1B', 'T3'], lat: 36.8895, lng: 30.7068 },
+      { name: 'MarkAntalya / Şarampol AntRay İstasyonu', lineCode: 'T1A', lines: ['T1A', 'T1B'], lat: 36.8925, lng: 30.7042 },
+      { name: 'Antalya Otogar AntRay İstasyonu', lineCode: 'T1A', lines: ['T1A', 'T1B', 'T3'], lat: 36.9212, lng: 30.6652 },
+      { name: 'Müze T2 Nostalji Tramvay Durağı', lineCode: 'T2', lines: ['T2', 'T3'], lat: 36.8855, lng: 30.6798 },
+      { name: 'Antalya Havalimanı T1A İstasyonu', lineCode: 'T1A', lines: ['T1A'], lat: 36.8987, lng: 30.8005 }
+    ],
+    busStops: [
+      { name: 'Kapalıyol / MarkAntalya Otobüs Durağı', lines: ['KL08', 'KC06', 'UC11', '600'], lat: 36.8918, lng: 30.7052 },
+      { name: 'Konyaaltı Atatürk Bulvarı Durağı', lines: ['KL08', 'KC06', 'UC11'], lat: 36.8768, lng: 30.6512 },
+      { name: 'Lara / Güzeloba Otobüs Durağı', lines: ['KL08', '800', 'LF09'], lat: 36.8542, lng: 30.7585 },
+      { name: 'Meydan Aktarma Otobüs Peronları', lines: ['600', '800', 'KL08'], lat: 36.8908, lng: 30.7285 }
+    ],
+    ferryPiers: [
+      { name: 'Kaleiçi Yat Limanı Deniz Otobüsü İskelesi', lineCode: 'ANT-KMR', lat: 36.8851, lng: 30.7018 }
+    ]
   }
 };
 
@@ -438,75 +458,140 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
-// Çıkış veya varış sokak koordinatına en yakın gerçek otobüs, metro, minibüs ve vapur duraklarını bulur
+// Çıkış veya varış sokak koordinatına en yakın gerçek otobüs, metro, minibüs ve vapur duraklarını + geçen hatları bulur
 export function findNearbyTransitForPoint(cityName, point, liveApiStops = null) {
   const cityDb = getUrbanTransitForCity(cityName, point);
   const stopDb = CITY_TRANSIT_STOPS[cityName] || { metroStations: [], busStops: [], ferryPiers: [] };
   const streetBase = point.street || point.neighborhood || point.district || cityName;
 
-  const pickClosest = (candidates, maxMeters = 15000) => {
-    let best = null;
-    let bestM = Infinity;
+  const pickTopN = (candidates, maxMeters = 15000, limit = 4) => {
+    const scored = [];
     for (const c of candidates) {
       if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue;
       const airM = haversineMeters(point.lat, point.lng, c.lat, c.lng);
-      const walkM = Math.max(60, Math.round(airM * 1.24)); // sokak kıvrımı çarpanı
-      if (walkM < bestM && walkM <= maxMeters) {
-        bestM = walkM;
-        best = {
+      const walkM = Math.max(40, Math.round(airM * 1.24)); // sokak kıvrımı çarpanı
+      if (walkM <= maxMeters) {
+        scored.push({
           ...c,
           walkMeters: walkM,
           walkMin: Math.max(1, Math.round(walkM / 78)) // ~4.7 km/saat yürüyüş
-        };
+        });
       }
     }
-    return best;
+    scored.sort((a, b) => {
+      // Canlı OSM ve katalog aynı duraktaysa canlı OSM + hat sayısı zengin olanı öne al
+      if (Math.abs(a.walkMeters - b.walkMeters) <= 60) {
+        const aScore = (a.isLiveOsm ? 2 : 0) + ((a.lines?.length || 0) > 0 ? 2 : 0);
+        const bScore = (b.isLiveOsm ? 2 : 0) + ((b.lines?.length || 0) > 0 ? 2 : 0);
+        if (bScore !== aScore) return bScore - aScore;
+      }
+      return a.walkMeters - b.walkMeters;
+    });
+
+    const deduped = [];
+    for (const item of scored) {
+      const norm = String(item.name || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+      const dup = deduped.find(
+        (d) =>
+          String(d.name || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim() === norm &&
+          haversineMeters(d.lat, d.lng, item.lat, item.lng) <= 180
+      );
+      if (dup) {
+        const mergedLines = [...new Set([...(dup.lines || []), ...(item.lines || [])])].slice(0, 12);
+        dup.lines = mergedLines;
+        if (!dup.lineCode && mergedLines[0]) dup.lineCode = mergedLines[0];
+        if (item.isLiveOsm) dup.isLiveOsm = true;
+      } else {
+        deduped.push({ ...item });
+      }
+      if (deduped.length >= limit) break;
+    }
+    return deduped;
   };
 
-  // 1. En yakın Otobüs Durağı (önce canlı OSM durakları + yerel katalog birleşik)
-  const mergedBusStops = [
-    ...(liveApiStops?.busStops || []).map((s) => ({ ...s, isLiveOsm: true })),
-    ...stopDb.busStops
-  ];
-  let nearestBusStop = pickClosest(mergedBusStops, 2500);
-  if (!nearestBusStop) {
-    nearestBusStop = {
-      name: `${streetBase.split(',')[0]} Otobüs Durağı`,
-      lines: cityDb.busLines.slice(0, 2).map((b) => b.code),
-      lat: Number((point.lat + 0.0014).toFixed(6)),
-      lng: Number((point.lng + 0.0012).toFixed(6)),
-      walkMeters: 210,
-      walkMin: 3
-    };
-  }
-  if (!nearestBusStop.lines || nearestBusStop.lines.length === 0) {
-    nearestBusStop = {
-      ...nearestBusStop,
-      lines: cityDb.busLines.slice(0, 2).map((b) => b.code)
-    };
-  }
+  // 1. En yakın Otobüs Durakları (canlı OSM durakları + geçen gerçek hatlar + yerel katalog birleşik)
+  const livePassingBusCodes = (liveApiStops?.passingRoutes || [])
+    .filter((r) => !r.routeType || /bus|trolleybus|share_taxi|minibus/i.test(r.routeType))
+    .map((r) => r.ref)
+    .filter(Boolean);
 
-  // 2. En yakın Metro / Tramvay İstasyonu
-  const mergedMetro = [
-    ...(liveApiStops?.metroStations || []).map((s) => ({
+  const mergedBusStops = [
+    ...(liveApiStops?.busStops || []).map((s) => ({
       ...s,
-      lineCode: cityDb.metroLines[0]?.code || 'M1',
+      lines: Array.isArray(s.lines) && s.lines.length > 0 ? s.lines : [],
       isLiveOsm: true
     })),
-    ...stopDb.metroStations
+    ...stopDb.busStops
   ];
-  let nearestMetro = pickClosest(mergedMetro, 8000);
-  if (!nearestMetro && cityDb.metroLines.length > 0) {
-    const ml = cityDb.metroLines[0];
-    nearestMetro = {
-      name: `${point.district} ${ml.code} İstasyonu`,
-      lineCode: ml.code,
-      lat: Number((point.lat + 0.0065).toFixed(6)),
-      lng: Number((point.lng + 0.0055).toFixed(6)),
-      walkMeters: 920,
-      walkMin: 12
+  let nearbyBusStops = pickTopN(mergedBusStops, 2500, 4).map((st) => {
+    const fallbackLines =
+      livePassingBusCodes.length > 0
+        ? livePassingBusCodes.slice(0, 4)
+        : cityDb.busLines.slice(0, 3).map((b) => b.code);
+    return {
+      ...st,
+      lines: Array.isArray(st.lines) && st.lines.length > 0 ? st.lines : fallbackLines
     };
+  });
+
+  if (nearbyBusStops.length === 0) {
+    nearbyBusStops = [
+      {
+        name: `${streetBase.split(',')[0]} Otobüs Durağı`,
+        lines:
+          livePassingBusCodes.length > 0
+            ? livePassingBusCodes.slice(0, 4)
+            : cityDb.busLines.slice(0, 2).map((b) => b.code),
+        lat: Number((point.lat + 0.0014).toFixed(6)),
+        lng: Number((point.lng + 0.0012).toFixed(6)),
+        walkMeters: 210,
+        walkMin: 3,
+        isLiveOsm: false
+      }
+    ];
   }
+  const nearestBusStop = nearbyBusStops[0];
+
+  // 2. En yakın Metro / Tramvay / Raylı Sistem İstasyonları (gerçek OSM hat kodlarını korur!)
+  const livePassingRailCodes = (liveApiStops?.passingRoutes || [])
+    .filter((r) => /subway|tram|light_rail|train/i.test(r.routeType || ''))
+    .map((r) => r.ref)
+    .filter(Boolean);
+
+  const mergedMetro = [
+    ...(liveApiStops?.metroStations || []).map((s) => {
+      const osmLines = Array.isArray(s.lines) && s.lines.length > 0 ? s.lines : [];
+      const detectedCode =
+        s.lineCode || osmLines[0] || livePassingRailCodes[0] || cityDb.metroLines[0]?.code || 'M1';
+      return {
+        ...s,
+        lineCode: detectedCode,
+        lines: osmLines.length > 0 ? osmLines : [detectedCode],
+        isLiveOsm: true
+      };
+    }),
+    ...stopDb.metroStations.map((s) => ({
+      ...s,
+      lines: Array.isArray(s.lines) && s.lines.length > 0 ? s.lines : [s.lineCode]
+    }))
+  ];
+  let nearbyMetroStations = pickTopN(mergedMetro, 8000, 3);
+  if (nearbyMetroStations.length === 0 && cityDb.metroLines.length > 0) {
+    const ml = cityDb.metroLines[0];
+    nearbyMetroStations = [
+      {
+        name: `${point.district} ${ml.code} İstasyonu`,
+        lineCode: ml.code,
+        lines: [ml.code],
+        lat: Number((point.lat + 0.0065).toFixed(6)),
+        lng: Number((point.lng + 0.0055).toFixed(6)),
+        walkMeters: 920,
+        walkMin: 12,
+        isLiveOsm: false
+      }
+    ];
+  }
+  const nearestMetro = nearbyMetroStations[0] || null;
 
   // 3. En yakın Minibüs / Dolmuş Durağı (genellikle ana cadde üstünde otobüs durağına yakın)
   const minibusLine = cityDb.minibusLines[0] || {
@@ -531,19 +616,35 @@ export function findNearbyTransitForPoint(cityName, point, liveApiStops = null) 
   const mergedFerries = [
     ...(liveApiStops?.ferryPiers || []).map((s) => ({
       ...s,
-      lineCode: cityDb.ferryLines[0]?.code || 'VAPUR',
+      lineCode: s.lineCode || (s.lines && s.lines[0]) || cityDb.ferryLines[0]?.code || 'VAPUR',
       isLiveOsm: true
     })),
     ...stopDb.ferryPiers
   ];
-  const nearestFerry = pickClosest(mergedFerries, 6000);
+  const nearestFerry = pickTopN(mergedFerries, 6000, 1)[0] || null;
+
+  // 5. Bölgedeki yakın duraklardan geçen tüm benzersiz hat kodları
+  const passingLines = [
+    ...new Set([
+      ...nearbyBusStops.flatMap((s) => s.lines || []),
+      ...nearbyMetroStations.flatMap((s) => s.lines || [s.lineCode].filter(Boolean)),
+      ...livePassingBusCodes,
+      ...livePassingRailCodes
+    ])
+  ]
+    .filter(Boolean)
+    .slice(0, 16);
 
   return {
     cityDb,
     nearestBusStop,
+    nearbyBusStops,
     nearestMetro,
+    nearbyMetroStations,
     nearestMinibusStop,
-    nearestFerry
+    nearestFerry,
+    passingLines,
+    isLiveOsm: Boolean(liveApiStops?.source === 'overpass' || liveApiStops?.source === 'arcgis')
   };
 }
 

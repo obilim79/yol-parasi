@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Crosshair, Maximize2, LocateFixed, X, Layers, Navigation2, Compass } from 'lucide-react';
+import { getRemainingTrafficSegments } from '../utils/trafficService';
 
 // ============================================================================
-// TAM EKRAN GERÇEK NAVİGASYON HARİTASI (iOS/SAFARI UYUMLU · 3 KATMAN · 3D TAKİP)
+// TAM EKRAN GERÇEK NAVİGASYON HARİTASI (iOS/SAFARI UYUMLU · 3 KATMAN · 3D TAKİP · TRAFİK)
 // ============================================================================
 function computeBearingDeg(lat1, lng1, lat2, lng2) {
   const toRad = (d) => (d * Math.PI) / 180;
@@ -37,6 +38,10 @@ export default function NavMapCanvas({
   isNavigating,
   isFreeDrive = false,
   gpsDrivenTrail = [],
+  showTrafficLayer = true,
+  onToggleTrafficLayer,
+  trafficReport = null,
+  currentKm = 0,
   vehicleType = 'car',
   activeModeId = 'car_highway',
   darkMode = true,
@@ -60,6 +65,7 @@ export default function NavMapCanvas({
   const baseLayerGroupRef = useRef(null);
   const altLayerRef = useRef(null);
   const routeLayerRef = useRef(null);
+  const trafficLayerRef = useRef(null);
   const liveLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
   const prevNavigatingRef = useRef(false);
@@ -156,6 +162,7 @@ export default function NavMapCanvas({
     baseLayerGroupRef.current = L.layerGroup().addTo(map);
     altLayerRef.current = L.layerGroup().addTo(map);
     routeLayerRef.current = L.layerGroup().addTo(map);
+    trafficLayerRef.current = L.layerGroup().addTo(map);
     markersLayerRef.current = L.layerGroup().addTo(map);
     liveLayerRef.current = L.layerGroup().addTo(map);
 
@@ -418,6 +425,71 @@ export default function NavMapCanvas({
     activeModeId
   ]);
 
+  // RENK KODLU TRAFİK DURUMU KATMANI (Mavi: Çok Akıcı · Yeşil: Akıcı · Sarı: Yoğun · Kırmızı: Sıkışık · Bordo: Bekleme)
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current || !trafficLayerRef.current || !window.L) return;
+    const L = window.L;
+    const tGroup = trafficLayerRef.current;
+    tGroup.clearLayers();
+
+    if (
+      !showTrafficLayer ||
+      isFreeDrive ||
+      Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0 ||
+      !trafficReport ||
+      !Array.isArray(trafficReport.segments) ||
+      trafficReport.segments.length === 0
+    ) {
+      return;
+    }
+
+    const segsToDraw = isNavigating
+      ? getRemainingTrafficSegments(trafficReport, currentKm)
+      : trafficReport.segments;
+
+    for (const seg of segsToDraw) {
+      if (!Array.isArray(seg.polyline) || seg.polyline.length < 2) continue;
+      // Koyu kontur + canlı trafik rengi (her harita zemininde net görünür!)
+      L.polyline(seg.polyline, {
+        color: seg.casing || '#0f172a',
+        weight: isNavigating ? 10 : 9,
+        opacity: 0.72,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(tGroup);
+      L.polyline(seg.polyline, {
+        color: seg.color || '#22c55e',
+        weight: isNavigating ? 6 : 5.5,
+        opacity: 0.98,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(tGroup);
+    }
+
+    // Sıkışma / Bekleme Noktaları Rozetleri (+3 dk, +5 dk vb.)
+    for (const hs of trafficReport.hotspots || []) {
+      if (isNavigating && hs.atKm < currentKm - 0.1) continue;
+      const bg = hs.severity === 'jam' ? '#991b1b' : hs.severity === 'heavy' ? '#dc2626' : '#ca8a04';
+      const icon = L.divIcon({
+        className: 'yp-traffic-hotspot',
+        html: `<div style="display:inline-flex;align-items:center;gap:4px;background:${bg};color:#fff;padding:2px 7px;border-radius:9999px;font-size:10px;font-weight:900;white-space:nowrap;border:1.5px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.45);transform:translate(-50%,-50%);">+${hs.delayMin} dk</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0]
+      });
+      L.marker([hs.lat, hs.lng], { icon })
+        .bindPopup(`<b>${hs.label}</b><br/>${hs.roadName} · Tahmini +${hs.delayMin} dk bekleme`)
+        .addTo(tGroup);
+    }
+  }, [
+    leafletReady,
+    showTrafficLayer,
+    isFreeDrive,
+    isNavigating,
+    hybridMapLegs,
+    trafficReport,
+    Math.floor((Number(currentKm) || 0) * 4) // 250m adımda yenile -> sıfır kasma!
+  ]);
+
   // Canlı Navigasyon / Serbest Sürüş Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
   useEffect(() => {
     if (!leafletReady || !mapRef.current) return;
@@ -597,12 +669,18 @@ export default function NavMapCanvas({
       return;
     }
 
-    // 2. Kalıcı Kalan Rota (Neon Zümrüt Yeşili Şerit — Serbest Sürüşte çizilmez, reroute'ta anında yenilenir!)
+    // 2. Kalıcı Kalan Rota (Trafik katmanı kapalıysa neon yeşil şerit; trafik açıkken renkli trafik katmanı çizer!)
+    const useColoredTraffic =
+      showTrafficLayer &&
+      !isFreeDrive &&
+      !(Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0) &&
+      Array.isArray(trafficReport?.segments) &&
+      trafficReport.segments.length > 0;
     const remPts =
       !isFreeDrive && Array.isArray(telemetry?.remainingPolyline) && telemetry.remainingPolyline.length >= 2
         ? telemetry.remainingPolyline
         : [];
-    if (remPts.length >= 2) {
+    if (remPts.length >= 2 && !useColoredTraffic) {
       if (!remGlowRef.current) {
         remGlowRef.current = L.polyline(remPts, { color: '#22c55e', weight: 14, opacity: 0.24 }).addTo(lGroup);
         remCaseRef.current = L.polyline(remPts, { color: '#064e3b', weight: 9, opacity: 0.65 }).addTo(lGroup);
@@ -783,6 +861,9 @@ export default function NavMapCanvas({
     isNavigating,
     isFreeDrive,
     gpsDrivenTrail,
+    showTrafficLayer,
+    trafficReport,
+    hybridMapLegs,
     fromPoint.lat,
     fromPoint.lng,
     isRealGpsTracking,
@@ -980,6 +1061,31 @@ export default function NavMapCanvas({
                 <span>3D</span>
               </>
             )}
+          </button>
+        )}
+
+        {onToggleTrafficLayer && (
+          <button
+            type="button"
+            data-testid="toggle-traffic-btn"
+            onClick={onToggleTrafficLayer}
+            title={
+              showTrafficLayer
+                ? 'Trafik Durumu Katmanı AÇIK (Mavi/Yeşil/Sarı/Kırmızı — Kapatmak için tıkla)'
+                : 'Trafik Durumu Katmanı KAPALI (Açmak için tıkla)'
+            }
+            className={`w-12 py-1.5 rounded-2xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition ${
+              showTrafficLayer
+                ? 'bg-[#0e1d35]/95 border-amber-400/60 text-white ring-1 ring-amber-400/35'
+                : 'bg-[#0e1d35]/80 border-white/15 text-slate-400 hover:bg-[#162a4b]'
+            }`}
+          >
+            <div className="flex items-center gap-0.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${showTrafficLayer ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${showTrafficLayer ? 'bg-yellow-400' : 'bg-slate-600'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${showTrafficLayer ? 'bg-red-500' : 'bg-slate-600'}`} />
+            </div>
+            <span>Trafik</span>
           </button>
         )}
 

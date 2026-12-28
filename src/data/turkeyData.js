@@ -1,5 +1,5 @@
 // ============================================================================
-// YOL PARASI — VARSAYILAN (12 ARALIK 2026) REFERANS TARİFELER, 81 İL & ARAÇ VERİTABANI
+// YOL PARASI — VARSAYILAN (28 ARALIK 2026) REFERANS TARİFELER, 81 İL & ARAÇ VERİTABANI
 // Canlı veriler /api/prices/all üzerinden anlık güncellenir; bu veriler ilk yükleme ve yedek olarak kullanılır.
 // ============================================================================
 
@@ -11,22 +11,22 @@ import {
 } from './extraVehicles';
 
 export const DEFAULT_FUEL_PRICES = {
-  benzin: 76.0,
-  motorin: 86.9,
-  lpg: 46.2,
+  benzin: 78.4,
+  motorin: 90.2,
+  lpg: 46.5,
   elektrik_ac: 10.25,
   elektrik_dc: 12.78
 };
 
 export const PROVINCE_FUEL_OVERRIDES = {
-  'İstanbul': { benzin: 74.9, motorin: 85.9, lpg: 46.5, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Bursa': { benzin: 76.0, motorin: 86.9, lpg: 45.9, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Ankara': { benzin: 75.9, motorin: 87.0, lpg: 46.59, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'İzmir': { benzin: 76.1, motorin: 87.3, lpg: 46.5, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Kocaeli': { benzin: 75.25, motorin: 86.25, lpg: 46.1, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Antalya': { benzin: 76.6, motorin: 87.7, lpg: 46.8, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Eskişehir': { benzin: 76.1, motorin: 87.0, lpg: 46.0, elektrik_ac: 10.25, elektrik_dc: 12.78 },
-  'Adana': { benzin: 76.55, motorin: 87.65, lpg: 46.7, elektrik_ac: 10.25, elektrik_dc: 12.78 }
+  'İstanbul': { benzin: 77.31, motorin: 89.2, lpg: 46.5, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Bursa': { benzin: 78.4, motorin: 90.2, lpg: 46.29, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Ankara': { benzin: 78.34, motorin: 90.28, lpg: 46.6, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'İzmir': { benzin: 78.61, motorin: 90.51, lpg: 46.55, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Kocaeli': { benzin: 77.65, motorin: 89.55, lpg: 46.35, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Antalya': { benzin: 79.15, motorin: 91.1, lpg: 46.95, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Eskişehir': { benzin: 78.45, motorin: 90.35, lpg: 46.4, elektrik_ac: 10.25, elektrik_dc: 12.78 },
+  'Adana': { benzin: 79.05, motorin: 90.95, lpg: 46.85, elektrik_ac: 10.25, elektrik_dc: 12.78 }
 };
 
 export const DEFAULT_TOLL_GATES_GEO_DB = [

@@ -113,27 +113,27 @@ export function cityToDovizSlug(cityName) {
 }
 
 // ============================================================================
-// 1. DOĞRULANMIŞ 12 ARALIK 2026 YEDEK TARİFELERİ (FALLBACK)
+// 1. DOĞRULANMIŞ 28 ARALIK 2026 YEDEK TARİFELERİ (FALLBACK)
 // ============================================================================
 export const FALLBACK_FUEL_PRICES = {
-  benzin: 76.0,
-  motorin: 86.9,
-  lpg: 46.2,
-  elektrik_ac: 10.22,
-  elektrik_dc: 13.55
+  benzin: 78.4,
+  motorin: 90.2,
+  lpg: 46.5,
+  elektrik_ac: 10.25,
+  elektrik_dc: 12.78
 };
 
 export const FALLBACK_PROVINCE_FUEL = {
-  İstanbul: { benzin: 74.9, motorin: 85.9, lpg: 46.5 },
-  Bursa: { benzin: 76.0, motorin: 86.9, lpg: 45.9 },
-  Ankara: { benzin: 75.9, motorin: 87.0, lpg: 46.59 },
-  İzmir: { benzin: 76.1, motorin: 87.3, lpg: 46.5 },
-  Kocaeli: { benzin: 75.25, motorin: 86.25, lpg: 46.1 },
-  Antalya: { benzin: 76.6, motorin: 87.7, lpg: 46.8 },
-  Eskişehir: { benzin: 76.1, motorin: 87.0, lpg: 46.0 },
-  Adana: { benzin: 76.55, motorin: 87.65, lpg: 46.7 },
-  Çanakkale: { benzin: 76.5, motorin: 87.6, lpg: 46.1 },
-  Trabzon: { benzin: 76.7, motorin: 87.8, lpg: 47.29 }
+  İstanbul: { benzin: 77.31, motorin: 89.2, lpg: 46.5 },
+  Bursa: { benzin: 78.4, motorin: 90.2, lpg: 46.29 },
+  Ankara: { benzin: 78.34, motorin: 90.28, lpg: 46.6 },
+  İzmir: { benzin: 78.61, motorin: 90.51, lpg: 46.55 },
+  Kocaeli: { benzin: 77.65, motorin: 89.55, lpg: 46.35 },
+  Antalya: { benzin: 79.15, motorin: 91.1, lpg: 46.95 },
+  Eskişehir: { benzin: 78.45, motorin: 90.35, lpg: 46.4 },
+  Adana: { benzin: 79.05, motorin: 90.95, lpg: 46.85 },
+  Çanakkale: { benzin: 78.95, motorin: 90.85, lpg: 46.45 },
+  Trabzon: { benzin: 79.2, motorin: 91.15, lpg: 47.4 }
 };
 
 export const FALLBACK_EV_OPERATORS = [

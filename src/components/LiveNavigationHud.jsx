@@ -254,6 +254,9 @@ export default function LiveNavigationHud({
   activeVehicleName = '',
   freeDriveElapsedMin = 0,
   freeDrivePerKmRate = 0,
+  trafficReport = null,
+  trafficAhead = null,
+  showTrafficLayer = true,
   bannerStep,
   nextAfterNextStep,
   distanceToNextEventKm,
@@ -291,6 +294,8 @@ export default function LiveNavigationHud({
   const etaClock = formatEtaClock(remainingMin);
   const gantry = isFreeDrive ? null : roadHud?.gantry;
   const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
+  const trafficSegments = Array.isArray(trafficReport?.segments) ? trafficReport.segments : [];
+  const trafficDelayMin = Number(trafficReport?.totalDelayMin) || 0;
   const nextDistLabel =
     bannerStep && bannerStep.kind !== 'arrive' && Number.isFinite(distanceToNextEventKm)
       ? formatDistTr(distanceToNextEventKm)
@@ -446,6 +451,35 @@ export default function LiveNavigationHud({
                 <span>Hedefe yeni rota çiziliyor...</span>
               </div>
             )}
+
+            {/* İleride Sıkışma / Bekleme Uyarısı (Yaklaşınca görünür!) */}
+            {!isFreeDrive && showTrafficLayer && trafficAhead && !isRerouting && (
+              <div
+                data-testid="live-traffic-alert"
+                className={`px-2.5 py-1 rounded-xl border text-[10px] font-black flex items-center gap-1.5 shadow-lg backdrop-blur-md w-fit max-w-full ${
+                  trafficAhead.severity === 'jam' || trafficAhead.severity === 'heavy'
+                    ? 'bg-red-950/90 border-red-400/60 text-red-200'
+                    : 'bg-amber-950/90 border-yellow-400/60 text-yellow-200'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0 animate-pulse"
+                  style={{ backgroundColor: trafficAhead.color }}
+                />
+                <span className="truncate">
+                  {trafficAhead.inSegment
+                    ? `${trafficAhead.label}`
+                    : `${formatDistTr(trafficAhead.distKm)} sonra ${
+                        trafficAhead.level === 'jam'
+                          ? 'dur-kalk'
+                          : trafficAhead.level === 'heavy'
+                          ? 'sıkışık'
+                          : 'yoğun'
+                      }`}{' '}
+                  · +{trafficAhead.delayMin} dk
+                </span>
+              </div>
+            )}
           </div>
 
           {/* SAĞ BLOK: Kompakt & Sabit Genişlikli Hız Göstergesi + Hız Sınırı (100+ hızda sol bandı DARALTMAZ!) */}
@@ -587,7 +621,7 @@ export default function LiveNavigationHud({
         )}
       </div>
 
-      {/* 2. ALT CAM TAKSİMETRE HUD'U (SERBEST SÜRÜŞTE SADE TAKSİMETRE · ROTADA TAM PRO COCKPIT) */}
+      {/* 2. ALT CAM TAKSİMETRE HUD'U (SERBEST SÜRÜŞTE SADE TAKSİMETRE · ROTADA TAM PRO COCKPIT + TRAFİK ÇİZELGESİ) */}
       <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
         <div
           data-testid="live-bottom-hud"
@@ -655,20 +689,46 @@ export default function LiveNavigationHud({
             </div>
           ) : (
             <>
-              {/* Üst Yol Çizelge Doğrusu (Yeşil → Sarı Şablon Çubuğu) */}
+              {/* Üst Yol Çizelge Doğrusu (Trafik Katmanı Açıkken Mavi/Yeşil/Sarı/Kırmızı Gerçek Trafik Şeridi!) */}
               <div className="relative flex items-center">
                 <div
-                  className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
+                  className="relative w-full h-2 rounded-full bg-white/15 overflow-hidden flex"
                   role="progressbar"
                   aria-label="Yol Çizelge Doğrusu"
                   aria-valuenow={Math.round(Number(progressPct) || 0)}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-400 transition-all duration-300"
-                    style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
-                  />
+                  {showTrafficLayer && trafficSegments.length > 0 ? (
+                    <>
+                      {trafficSegments.map((seg) => (
+                        <div
+                          key={seg.id}
+                          style={{
+                            width: `${Math.max(2, seg.endPct - seg.startPct)}%`,
+                            backgroundColor: seg.color
+                          }}
+                          className="h-full"
+                        />
+                      ))}
+                      {/* Kat edilen kısmı hafif koyulaştır + mevcut araç konumu beyaz işaretçi */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-slate-950/55 pointer-events-none transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
+                      />
+                      <div
+                        className="absolute top-0 bottom-0 w-1.5 rounded-full bg-white shadow-[0_0_8px_#fff] pointer-events-none transition-all duration-300"
+                        style={{
+                          left: `calc(${Math.min(98, Math.max(0, Number(progressPct) || 0))}% - 2px)`
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-lime-400 to-amber-400 transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(0, Number(progressPct) || 0))}%` }}
+                    />
+                  )}
                 </div>
 
                 {!isRealGpsTracking && (
@@ -685,7 +745,7 @@ export default function LiveNavigationHud({
                 )}
               </div>
 
-              {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre | Çıkış X */}
+              {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre, Trafik Gecikmesi | Çıkış X */}
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
@@ -720,12 +780,24 @@ export default function LiveNavigationHud({
                       <Route className="w-4 h-4 text-slate-400 shrink-0" />
                       <span>{formatDistTr(Number(remainingKm) || 0)}</span>
                     </div>
-                    <div className="mt-1 flex items-center justify-end gap-2 text-[11px] font-bold text-slate-300 tabular-nums">
+                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] font-bold text-slate-300 tabular-nums flex-wrap">
                       <span className="inline-flex items-center gap-1" title="Tahmini Varış Saati">
                         <Clock className="w-3 h-3 text-slate-400" />
                         {etaClock}
                       </span>
                       <span className="text-sky-300">{formatDurationTr(Number(remainingMin) || 0)}</span>
+                      {showTrafficLayer && trafficDelayMin > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
+                            trafficDelayMin >= 6
+                              ? 'bg-red-500/25 text-red-300'
+                              : 'bg-yellow-500/25 text-yellow-300'
+                          }`}
+                          title="Tahmini trafik gecikmesi ve bekleme"
+                        >
+                          +{trafficDelayMin} dk
+                        </span>
+                      )}
                       <span className="hidden sm:inline text-orange-300/90" title="Gerçek Gidilen Mesafe">
                         · {formatDistTr(Number(effectiveDrivenKm) || 0)}
                       </span>
