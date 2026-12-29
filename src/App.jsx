@@ -1108,6 +1108,24 @@ export default function App() {
   const effectiveLiveFuelCost = useGpsOdometer
     ? gpsAccruedFuelCost
     : Number(telemetry.liveFuelOrMeterCost) || 0;
+  const activeFuelPriceForHud = Math.max(
+    1,
+    Number(fuelPrices?.[effectiveActiveVehicle.fuel]) ||
+      Number(calculationResult?.unitPrice) ||
+      78.4
+  );
+  const activeFuelUnitSymbol =
+    effectiveActiveVehicle.fuel?.includes('elektrik') || effectiveActiveVehicle.vehicleType === 'ev'
+      ? 'kWh'
+      : 'L';
+  const effectiveLiveFuelUnits = useGpsOdometer
+    ? Number(
+        (gpsAccruedLiters > 0
+          ? gpsAccruedLiters
+          : effectiveLiveFuelCost / activeFuelPriceForHud
+        ).toFixed(2)
+      )
+    : Number((effectiveLiveFuelCost / activeFuelPriceForHud).toFixed(2));
   const effectiveLiveTollAndOtherCost = isFreeDrive
     ? gpsAccruedTollCost
     : useGpsOdometer
@@ -4402,6 +4420,8 @@ export default function App() {
           liveSpeedKmh={liveSpeedKmh}
           liveCashTotal={effectiveLiveCashTotal}
           liveFuelCost={effectiveLiveFuelCost}
+          liveFuelUnits={effectiveLiveFuelUnits}
+          fuelUnitSymbol={activeFuelUnitSymbol}
           liveTollAndOtherCost={effectiveLiveTollAndOtherCost}
           plannedEstimateCost={lockedPlannedCost}
           effectiveDrivenKm={effectiveDrivenKm}

@@ -265,6 +265,8 @@ export default function LiveNavigationHud({
   liveSpeedKmh,
   liveCashTotal,
   liveFuelCost,
+  liveFuelUnits = 0,
+  fuelUnitSymbol = 'L',
   liveTollAndOtherCost,
   plannedEstimateCost,
   effectiveDrivenKm,
@@ -293,6 +295,10 @@ export default function LiveNavigationHud({
   const speedVal = Math.max(0, Math.round(Number(liveSpeedKmh) || 0));
   const isOverspeeding = speedVal > speedLimitKmh + 2;
   const etaClock = formatEtaClock(remainingMin);
+  const formattedFuelUnits = (Number(liveFuelUnits) || 0).toLocaleString('tr-TR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
   const gantry = isFreeDrive ? null : roadHud?.gantry;
   const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
   const trafficSegments = Array.isArray(trafficReport?.segments) ? trafficReport.segments : [];
@@ -319,7 +325,7 @@ export default function LiveNavigationHud({
 
   return (
     <>
-      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA (VEYA SERBEST SÜRÜŞ) | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA TAM GENİŞLİKLİ ORTALI TABELA */}
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA (VEYA SERBEST SÜRÜŞ) | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA VİTES/DEVİR HUD */}
       <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
         <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* SOL BLOK: Geniş esnek alan (Hız 100+ olsa bile ASLA daralmaz!) */}
@@ -483,8 +489,8 @@ export default function LiveNavigationHud({
             )}
           </div>
 
-          {/* SAĞ BLOK: Kompakt & Sabit Genişlikli Hız Göstergesi + Hız Sınırı (100+ hızda sol bandı DARALTMAZ!) */}
-          <div className="pointer-events-auto flex flex-col items-end shrink-0">
+          {/* SAĞ BLOK: Kompakt Hız Göstergesi + Altındaki Boşlukta Vites/Devir/Anlık Tüketim HUD'u */}
+          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
             <div
               data-testid="live-speed-hud"
               data-overspeed={isOverspeeding ? 'true' : 'false'}
@@ -533,6 +539,62 @@ export default function LiveNavigationHud({
                 </div>
               </div>
             </div>
+
+            {/* VİTES · MOTOR DEVRİ (RPM) · ANLIK TÜKETİM HUD'U (Doğrudan Hız Saatinin Altındaki Boşlukta!) */}
+            {physicsTelemetry && (
+              <div
+                data-testid="live-physics-telemetry"
+                className="w-[114px] sm:w-[130px] rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_10px_24px_rgba(0,0,0,0.48)] backdrop-blur-xl px-2 py-1.5 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-1 leading-none">
+                  <span className="px-1.5 py-0.5 rounded-md bg-violet-500/30 border border-violet-400/40 text-violet-200 text-[10px] font-black tabular-nums shrink-0">
+                    {physicsTelemetry.gearLabel}
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-black tabular-nums truncate ${
+                      physicsTelemetry.rpmZone === 'redline'
+                        ? 'text-rose-400'
+                        : physicsTelemetry.rpmZone === 'high'
+                        ? 'text-amber-300'
+                        : 'text-slate-100'
+                    }`}
+                  >
+                    {physicsTelemetry.rpm > 0
+                      ? `${physicsTelemetry.rpm.toLocaleString('tr-TR')} d/d`
+                      : 'Start-Stop'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-1 leading-none pt-0.5 border-t border-white/10">
+                  <span className="text-[10px] font-black tabular-nums text-amber-300 truncate">
+                    {physicsTelemetry.isIdle
+                      ? `${physicsTelemetry.idleUnitsPerHour} ${physicsTelemetry.isEv ? 'kW' : 'L/sa'}`
+                      : `${physicsTelemetry.instantUnitsPer100} ${physicsTelemetry.isEv ? 'kWh' : 'L'}`}
+                  </span>
+                  <span
+                    className={`px-1 py-0.5 rounded text-[8.5px] font-black truncate max-w-[54px] ${
+                      Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8
+                        ? physicsTelemetry.gradePct > 0
+                          ? 'bg-orange-500/25 text-orange-300'
+                          : 'bg-emerald-500/25 text-emerald-300'
+                        : physicsTelemetry.activeTag?.includes('Yokuş') ||
+                          physicsTelemetry.activeTag?.includes('Dur-Kalk') ||
+                          physicsTelemetry.activeTag?.includes('Yüksek')
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : physicsTelemetry.activeTag?.includes('İniş') ||
+                          physicsTelemetry.activeTag === 'Ekonomik'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-sky-500/20 text-sky-300'
+                    }`}
+                    title={physicsTelemetry.activeTag}
+                  >
+                    {Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8
+                      ? `${physicsTelemetry.gradePct > 0 ? '↗+' : '↘'}%${Math.abs(physicsTelemetry.gradePct)}`
+                      : physicsTelemetry.activeTag}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -640,8 +702,14 @@ export default function LiveNavigationHud({
                   ₺
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
-                  <span className="text-slate-300">
-                    Yakıt: <b className="text-emerald-300">{Math.round(Number(liveFuelCost) || 0)} ₺</b>
+                  <span data-testid="live-fuel-amount-badge" className="text-slate-300 tabular-nums">
+                    Yakıt:{' '}
+                    <b className="text-emerald-300">
+                      {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
+                    </b>{' '}
+                    <span className="text-amber-300 font-black">
+                      ({formattedFuelUnits} {fuelUnitSymbol})
+                    </span>
                   </span>
                   {Number(liveTollAndOtherCost) > 0 && (
                     <span className="text-amber-300">
@@ -762,15 +830,23 @@ export default function LiveNavigationHud({
                       Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
                     </span>
                     {isRealGpsTracking && (
-                      <button
-                        type="button"
-                        onClick={onToggleRealGps}
-                        title="Canlı GPS Takibini Durdur"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
-                      >
-                        <LocateFixed className="w-2.5 h-2.5" />
-                        GPS Aktif
-                      </button>
+                      <>
+                        <span
+                          data-testid="live-fuel-amount-badge"
+                          className="text-amber-300 font-black tabular-nums"
+                        >
+                          · {formattedFuelUnits} {fuelUnitSymbol}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onToggleRealGps}
+                          title="Canlı GPS Takibini Durdur"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                        >
+                          <LocateFixed className="w-2.5 h-2.5" />
+                          GPS Aktif
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -817,65 +893,21 @@ export default function LiveNavigationHud({
                 </div>
               </div>
 
-              {/* Kompakt Anlık Sürüş Fiziği Şeridi (Vites · Devir · Anlık Tüketim · Eğim · Dur-Kalk) */}
-              {physicsTelemetry && (
-                <div
-                  data-testid="live-physics-telemetry"
-                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-xl bg-white/[0.05] border border-white/10 text-[10px] font-bold text-slate-200"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0 truncate">
-                    <span className="px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200 font-black tabular-nums shrink-0">
-                      {physicsTelemetry.gearLabel}
-                    </span>
-                    <span className="tabular-nums text-slate-300 shrink-0">
-                      {physicsTelemetry.rpm > 0
-                        ? `${physicsTelemetry.rpm.toLocaleString('tr-TR')} d/d`
-                        : 'Start-Stop'}
-                    </span>
-                    <span className="text-slate-500">·</span>
-                    <span className="tabular-nums text-amber-300 font-black shrink-0">
-                      {physicsTelemetry.isIdle
-                        ? `${physicsTelemetry.idleUnitsPerHour} ${physicsTelemetry.isEv ? 'kW' : 'L/sa'}`
-                        : `${physicsTelemetry.instantUnitsPer100} ${physicsTelemetry.isEv ? 'kWh' : 'L'}/100`}
-                    </span>
-                    {Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8 && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-black tabular-nums shrink-0 ${
-                          physicsTelemetry.gradePct > 0
-                            ? 'bg-orange-500/25 text-orange-300'
-                            : 'bg-emerald-500/25 text-emerald-300'
-                        }`}
-                      >
-                        {physicsTelemetry.gradePct > 0 ? '↗' : '↘'} {physicsTelemetry.gradePct > 0 ? '+' : ''}
-                        %{physicsTelemetry.gradePct}
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
-                      physicsTelemetry.activeTag?.includes('Yokuş') ||
-                      physicsTelemetry.activeTag?.includes('Dur-Kalk') ||
-                      physicsTelemetry.activeTag?.includes('Yüksek')
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : physicsTelemetry.activeTag?.includes('İniş') ||
-                          physicsTelemetry.activeTag === 'Ekonomik'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-sky-500/20 text-sky-300'
-                    }`}
-                  >
-                    {physicsTelemetry.activeTag}
-                  </span>
-                </div>
-              )}
-
               {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
               {!isRealGpsTracking && (
                 <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                    <span
+                      data-testid="live-fuel-amount-badge"
+                      className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums"
+                    >
                       Yakıt:{' '}
                       <b className="text-emerald-400">
                         {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
+                      </b>
+                      <span className="text-slate-500 mx-1">·</span>
+                      <b className="text-amber-300">
+                        {formattedFuelUnits} {fuelUnitSymbol}
                       </b>
                     </span>
                     <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
