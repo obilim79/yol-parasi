@@ -279,8 +279,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('route'); // 'route' | 'alternatif' | 'saved' | 'garage' | 'addresses' | 'prices'
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [routePanelStage, setRoutePanelStage] = useState('home'); // 'home' (Kırmızı+Harita) | 'search' (Sarı: Nereden/Nereye + Favoriler) | 'details' (Yeşil: Tam Menü)
-  const [isDestinationEmpty, setIsDestinationEmpty] = useState(true); // Rota'ya basınca hedef boş başlar
-  const [favPickTarget, setFavPickTarget] = useState('to'); // 'to' (Hedef B) | 'from' (Başlangıç A)
+  const [isOriginEmpty, setIsOriginEmpty] = useState(true); // Uygulama açılınca başlangıç (hareket yeri) de boş başlar
+  const [isDestinationEmpty, setIsDestinationEmpty] = useState(true); // Hedef de boş başlar
+  const [favPickTarget, setFavPickTarget] = useState('from'); // Başlangıç boşsa önce 'from', sonra 'to'
 
   // KALKIŞ & VARIŞ KONUMLARI (SOKAK / CADDE SEVİYESİNDEN BAŞLAR)
   const [fromPoint, setFromPoint] = useState({
@@ -2152,18 +2153,26 @@ export default function App() {
       };
       if (side === 'from') {
         setFromPoint(nextPt);
-        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
+        setIsOriginEmpty(false);
+        setFavPickTarget('to');
+        setRoutePanelStage((st) => (isDestinationEmpty ? (st === 'home' ? 'search' : st) : 'details'));
         setSidebarOpen(true);
         showToast('ok', `Kalkış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
       } else {
         setToPoint(nextPt);
         setIsDestinationEmpty(false);
-        setRoutePanelStage('details');
+        setRoutePanelStage(isOriginEmpty ? 'search' : 'details');
+        if (isOriginEmpty) setFavPickTarget('from');
         setSidebarOpen(true);
-        showToast('ok', `Varış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`);
+        showToast(
+          'ok',
+          isOriginEmpty
+            ? `Varış seçildi: ${nextPt.street || nextPt.neighborhood} — şimdi başlangıç (Nereden) noktasını seçin.`
+            : `Varış seçildi: ${nextPt.street || nextPt.neighborhood}, ${nextPt.district}, ${nextPt.province}`
+        );
       }
     },
-    [showToast]
+    [showToast, isOriginEmpty, isDestinationEmpty]
   );
 
   // HARİTADA HERHANGİ BİR NOKTAYA TIKLAYARAK PİN BIRAKMA (Hedef / Kalkış / Favori Adres)
@@ -2215,17 +2224,25 @@ export default function App() {
 
       if (role === 'from') {
         setFromPoint(pt);
+        setIsOriginEmpty(false);
+        setFavPickTarget('to');
         setActiveTab('route');
-        setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
+        setRoutePanelStage(isDestinationEmpty ? 'search' : 'details');
         setSidebarOpen(true);
         showToast('ok', `Haritadan Kalkış (A) eklendi: ${droppedPin.label || pt.neighborhood}`);
       } else if (role === 'to') {
         setToPoint(pt);
         setIsDestinationEmpty(false);
         setActiveTab('route');
-        setRoutePanelStage('details');
+        setRoutePanelStage(isOriginEmpty ? 'search' : 'details');
+        if (isOriginEmpty) setFavPickTarget('from');
         setSidebarOpen(true);
-        showToast('ok', `Haritadan Hedef (B) eklendi: ${droppedPin.label || pt.neighborhood}`);
+        showToast(
+          'ok',
+          isOriginEmpty
+            ? `Haritadan Hedef (B) eklendi — şimdi başlangıç noktasını seçin.`
+            : `Haritadan Hedef (B) eklendi: ${droppedPin.label || pt.neighborhood}`
+        );
       } else if (role === 'favorite') {
         const cleanName = String(favName || pt.street || pt.neighborhood || 'Harita Favorisi').trim();
         if (favCategory === 'home' || favCategory === 'work') {
@@ -2255,7 +2272,7 @@ export default function App() {
         }
       }
     },
-    [droppedPin, fromPoint.province, fromPoint.district, showToast]
+    [droppedPin, fromPoint.province, fromPoint.district, showToast, isOriginEmpty, isDestinationEmpty]
   );
 
   const handleLocateMeButton = async () => {
@@ -2270,6 +2287,8 @@ export default function App() {
         lng: res.location.lng
       };
       setFromPoint(pt);
+      setIsOriginEmpty(false);
+      setFavPickTarget('to');
       setLiveGpsPos({ lat: pt.lat, lng: pt.lng, accuracy: res.accuracy || 60 });
       showToast(
         'ok',
@@ -2284,7 +2303,10 @@ export default function App() {
   const handleSwapEndpoints = () => {
     setFromPoint(toPoint);
     setToPoint(fromPoint);
-    setIsDestinationEmpty(false);
+    const prevOrig = isOriginEmpty;
+    const prevDest = isDestinationEmpty;
+    setIsOriginEmpty(prevDest);
+    setIsDestinationEmpty(prevOrig);
   };
 
   // SERBEST NAVİGASYON (Rota olmadan seçili araçla canlı GPS sürüş, anlık maliyet, gişe ve hız limiti!)
@@ -2559,6 +2581,7 @@ export default function App() {
     setFromPoint({ ...rt.from });
     setToPoint({ ...rt.to });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
+    setIsOriginEmpty(false);
     setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
@@ -2569,6 +2592,7 @@ export default function App() {
     setFromPoint({ ...rt.to });
     setToPoint({ ...rt.from });
     if (rt.preferredMode) setSelectedModeId(rt.preferredMode);
+    setIsOriginEmpty(false);
     setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
@@ -2627,6 +2651,7 @@ export default function App() {
     if (!addrFrom?.point || !addrTo?.point) return;
     setFromPoint({ ...addrFrom.point });
     setToPoint({ ...addrTo.point });
+    setIsOriginEmpty(false);
     setIsDestinationEmpty(false);
     setActiveTab('route');
     setRoutePanelStage('details');
@@ -2752,6 +2777,8 @@ export default function App() {
       <NavMapCanvas
         fromPoint={fromPoint}
         toPoint={toPoint}
+        hasActiveOrigin={!isOriginEmpty}
+        hasActiveDestination={!isDestinationEmpty}
         itinerary={itinerary}
         hybridMapLegs={isAlternatifActive ? activeSmartAlternative?.mapLegs || null : null}
         alternativeRoutes={isAlternatifActive ? [] : routeAlternatives}
@@ -2963,16 +2990,14 @@ export default function App() {
                       if (activeTab !== 'route') {
                         setActiveTab('route');
                         if (routePanelStage === 'home') {
-                          setIsDestinationEmpty(true);
-                          setFavPickTarget('to');
+                          setFavPickTarget(isOriginEmpty ? 'from' : 'to');
                           setRoutePanelStage('search');
                         }
                       } else if (routePanelStage === 'home') {
-                        setIsDestinationEmpty(true);
-                        setFavPickTarget('to');
+                        setFavPickTarget(isOriginEmpty ? 'from' : 'to');
                         setRoutePanelStage('search');
                       } else if (routePanelStage === 'search') {
-                        if (!isDestinationEmpty) {
+                        if (!isOriginEmpty && !isDestinationEmpty) {
                           setRoutePanelStage('details');
                         } else {
                           setRoutePanelStage('home');
@@ -3020,7 +3045,7 @@ export default function App() {
                   : 'p-3.5 space-y-2.5 overflow-visible'
               }
             >
-              {/* SEKME 1: ROTA — AŞAMA 1 (SARI: NEREDEN / BOŞ HEDEF + FAVORİLER & KAYITLI ROTALAR) → AŞAMA 2 (YEŞİL: TÜM ROTA, TRAFİK & MALİYET) */}
+              {/* SEKME 1: ROTA — AŞAMA 1 (SARI: BOŞ NEREDEN / BOŞ HEDEF + FAVORİLER & KAYITLI ROTALAR) → AŞAMA 2 (YEŞİL: TÜM ROTA, TRAFİK & MALİYET) */}
               {activeTab === 'route' && (
                 <>
                   <div data-testid="route-stage-yellow" className="space-y-2 relative">
@@ -3030,11 +3055,20 @@ export default function App() {
                           key="place-from"
                           side="from"
                           point={fromPoint}
-                          valueLabel={fromLabel}
-                          placeholder="Nereden? (Cadde, sokak, mahalle, GPS...)"
+                          valueLabel={isOriginEmpty ? '' : fromLabel}
+                          placeholder="Nereden? (Yazın, GPS, haritadan veya favoriden seçin...)"
                           darkMode={darkMode}
                           isPickActive={pickMode === 'from'}
-                          onSelectPlace={(loc) => setFromPoint(loc)}
+                          onClear={() => setIsOriginEmpty(true)}
+                          onSelectPlace={(loc) => {
+                            setFromPoint(loc);
+                            setIsOriginEmpty(false);
+                            if (!isDestinationEmpty) {
+                              setRoutePanelStage('details');
+                            } else {
+                              setFavPickTarget('to');
+                            }
+                          }}
                           onRequestMapPick={(s) => {
                             setPickMode((prev) => {
                               const next = prev === s ? null : s;
@@ -3044,12 +3078,18 @@ export default function App() {
                               return next;
                             });
                           }}
-                          onGpsDetected={(_s, res) =>
+                          onGpsDetected={(_s, res) => {
+                            setIsOriginEmpty(false);
+                            if (!isDestinationEmpty) {
+                              setRoutePanelStage('details');
+                            } else {
+                              setFavPickTarget('to');
+                            }
                             showToast(
                               'ok',
                               `Kalkış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
-                            )
-                          }
+                            );
+                          }}
                           onGpsFallbackNeeded={(_s, reason) => {
                             setPickMode('from');
                             if (typeof window !== 'undefined' && window.innerWidth < 640) setSidebarOpen(false);
@@ -3084,10 +3124,16 @@ export default function App() {
                           placeholder="Nereye? (Yazın, haritadan veya alttaki favorilerden seçin...)"
                           darkMode={darkMode}
                           isPickActive={pickMode === 'to'}
+                          onClear={() => setIsDestinationEmpty(true)}
                           onSelectPlace={(loc) => {
                             setToPoint(loc);
                             setIsDestinationEmpty(false);
-                            setRoutePanelStage('details');
+                            if (!isOriginEmpty) {
+                              setRoutePanelStage('details');
+                            } else {
+                              setFavPickTarget('from');
+                              showToast('info', 'Hedef (B) seçildi — şimdi başlangıç (Nereden) noktasını seçin.');
+                            }
                           }}
                           onRequestMapPick={(s) => {
                             setPickMode((prev) => {
@@ -3100,7 +3146,11 @@ export default function App() {
                           }}
                           onGpsDetected={(_s, res) => {
                             setIsDestinationEmpty(false);
-                            setRoutePanelStage('details');
+                            if (!isOriginEmpty) {
+                              setRoutePanelStage('details');
+                            } else {
+                              setFavPickTarget('from');
+                            }
                             showToast(
                               'ok',
                               `Varış (${res.source === 'gps' ? 'GPS' : 'IP'}): ${formatStreetPointLabel(res.location)}`
@@ -3246,13 +3296,22 @@ export default function App() {
                                 if (!addr?.point) return;
                                 if (favPickTarget === 'from') {
                                   setFromPoint({ ...addr.point });
+                                  setIsOriginEmpty(false);
                                   setFavPickTarget('to');
+                                  if (!isDestinationEmpty) {
+                                    setRoutePanelStage('details');
+                                  }
                                   showToast('ok', `Başlangıç (A) favoriden seçildi: ${addr.name}`);
                                 } else {
                                   setToPoint({ ...addr.point });
                                   setIsDestinationEmpty(false);
-                                  setRoutePanelStage('details');
-                                  showToast('ok', `Hedef (B) favoriden seçildi: ${addr.name}`);
+                                  if (!isOriginEmpty) {
+                                    setRoutePanelStage('details');
+                                    showToast('ok', `Hedef (B) favoriden seçildi: ${addr.name}`);
+                                  } else {
+                                    setFavPickTarget('from');
+                                    showToast('info', `Hedef (B) seçildi: ${addr.name} — şimdi başlangıç (A) seçin.`);
+                                  }
                                 }
                               }}
                               title={
@@ -3283,16 +3342,16 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* AŞAMA 1 (SARI) ALT ÇUBUĞU: YEŞİL DETAYLARA İLERLE (Hedef seçilince aktif!) */}
+                  {/* AŞAMA 1 (SARI) ALT ÇUBUĞU: YEŞİL DETAYLARA İLERLE (Başlangıç ve Hedef seçilince aktif!) */}
                   {routePanelStage === 'search' && (
                     <div data-testid="route-search-actions" className="flex items-center gap-2 pt-0.5">
                       <button
                         type="button"
                         data-testid="route-stage-continue-btn"
-                        disabled={isDestinationEmpty}
+                        disabled={isOriginEmpty || isDestinationEmpty}
                         onClick={() => setRoutePanelStage('details')}
                         className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-md transition ${
-                          isDestinationEmpty
+                          isOriginEmpty || isDestinationEmpty
                             ? darkMode
                               ? 'bg-slate-800/80 text-slate-400 border border-slate-700 cursor-not-allowed'
                               : 'bg-slate-200 text-slate-500 cursor-not-allowed'
@@ -3301,11 +3360,15 @@ export default function App() {
                       >
                         <Route className="w-3.5 h-3.5" />
                         <span>
-                          {isDestinationEmpty
-                            ? 'Hedef yazın, haritadan veya favorilerden seçin'
+                          {isOriginEmpty && isDestinationEmpty
+                            ? 'Başlangıç ve hedef seçin veya hazır rota seçin'
+                            : isOriginEmpty
+                            ? 'Başlangıç (Nereden) noktasını seçin'
+                            : isDestinationEmpty
+                            ? 'Hedef (Nereye) noktasını seçin'
                             : `Rotayı Gör & İlerle (${formatDistTr(calculationResult.totalRawKm)})`}
                         </span>
-                        {!isDestinationEmpty && <ChevronRight className="w-3.5 h-3.5" />}
+                        {!isOriginEmpty && !isDestinationEmpty && <ChevronRight className="w-3.5 h-3.5" />}
                       </button>
                     </div>
                   )}
@@ -3793,6 +3856,7 @@ export default function App() {
                   if (trip?.fromPoint && trip?.toPoint) {
                     setFromPoint({ ...trip.fromPoint });
                     setToPoint({ ...trip.toPoint });
+                    setIsOriginEmpty(false);
                     setIsDestinationEmpty(false);
                     setActiveTab('route');
                     setRoutePanelStage('details');
@@ -3815,16 +3879,24 @@ export default function App() {
                 onToggleFavorite={handleToggleFavoriteAddress}
                 onUseAsOrigin={(addr) => {
                   setFromPoint({ ...addr.point });
+                  setIsOriginEmpty(false);
+                  setFavPickTarget('to');
                   setActiveTab('route');
-                  setRoutePanelStage((st) => (st === 'home' ? 'search' : st));
+                  setRoutePanelStage(isDestinationEmpty ? 'search' : 'details');
                   showToast('ok', `Kalkış: "${addr.name}" ayarlandı.`);
                 }}
                 onUseAsDestination={(addr) => {
                   setToPoint({ ...addr.point });
                   setIsDestinationEmpty(false);
                   setActiveTab('route');
-                  setRoutePanelStage('details');
-                  showToast('ok', `Varış: "${addr.name}" ayarlandı.`);
+                  if (!isOriginEmpty) {
+                    setRoutePanelStage('details');
+                    showToast('ok', `Varış: "${addr.name}" ayarlandı.`);
+                  } else {
+                    setFavPickTarget('from');
+                    setRoutePanelStage('search');
+                    showToast('info', `Varış: "${addr.name}" ayarlandı — şimdi başlangıç (Nereden) seçin.`);
+                  }
                 }}
                 onLaunchPairRoute={handleLaunchAddressPairRoute}
                 onAddPairToReadyRoutes={handleAddAddressPairToReadyRoutes}

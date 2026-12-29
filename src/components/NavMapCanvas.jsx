@@ -29,6 +29,8 @@ function offsetCoordAhead(lat, lng, headingDeg, meters = 160) {
 export default function NavMapCanvas({
   fromPoint,
   toPoint,
+  hasActiveOrigin = true,
+  hasActiveDestination = true,
   itinerary,
   hybridMapLegs = null,
   alternativeRoutes = [],
@@ -303,8 +305,10 @@ export default function NavMapCanvas({
     // Serbest Navigasyon (rota yok): yalnızca açık harita + canlı araç imleci + sürüş izi!
     if (isFreeDrive) return;
 
-    // 1. Seçili olmayan alternatif yolları tıklanabilir ikincil çizgiler olarak çiz
-    if (!isNavigating && activeModeId === 'car_highway' && Array.isArray(alternativeRoutes)) {
+    const hasFullRoute = Boolean(hasActiveOrigin && hasActiveDestination);
+
+    // 1. Seçili olmayan alternatif yolları tıklanabilir ikincil çizgiler olarak çiz (yalnızca hem A hem B seçiliyse!)
+    if (hasFullRoute && !isNavigating && activeModeId === 'car_highway' && Array.isArray(alternativeRoutes)) {
       alternativeRoutes.forEach((alt) => {
         if (alt.id === selectedAltId || !Array.isArray(alt.polyline) || alt.polyline.length < 2) return;
         const altLine = L.polyline(alt.polyline, {
@@ -336,15 +340,17 @@ export default function NavMapCanvas({
     }
 
     const poly =
-      Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2
+      hasFullRoute && Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2
         ? itinerary.polyline
-        : [
+        : hasFullRoute
+        ? [
             [fromPoint.lat, fromPoint.lng],
             [toPoint.lat, toPoint.lng]
-          ];
+          ]
+        : [];
 
     // 2. Planlama modunda ana seçili rota çizgisi (Hibrit çok etaplı veya standart tek çizgi)
-    if (!isNavigating) {
+    if (hasFullRoute && !isNavigating) {
       if (Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0) {
         hybridMapLegs.forEach((leg) => {
           if (!Array.isArray(leg.polyline) || leg.polyline.length < 2) return;
@@ -397,29 +403,33 @@ export default function NavMapCanvas({
         iconAnchor: [16, 16]
       });
 
-    const startMarker = L.marker([fromPoint.lat, fromPoint.lng], {
-      icon: makeEndpointPin('A', '#10b981'),
-      draggable: !isNavigating
-    })
-      .bindPopup(`<b>Kalkış:</b> ${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`)
-      .addTo(mGroup);
+    if (hasActiveOrigin) {
+      const startMarker = L.marker([fromPoint.lat, fromPoint.lng], {
+        icon: makeEndpointPin('A', '#10b981'),
+        draggable: !isNavigating
+      })
+        .bindPopup(`<b>Kalkış:</b> ${fromPoint.neighborhood}, ${fromPoint.district}, ${fromPoint.province}`)
+        .addTo(mGroup);
 
-    startMarker.on('dragend', () => {
-      const p = startMarker.getLatLng();
-      if (onDragRef.current) onDragRef.current('from', p.lat, p.lng);
-    });
+      startMarker.on('dragend', () => {
+        const p = startMarker.getLatLng();
+        if (onDragRef.current) onDragRef.current('from', p.lat, p.lng);
+      });
+    }
 
-    const endMarker = L.marker([toPoint.lat, toPoint.lng], {
-      icon: makeEndpointPin('B', '#f43f5e'),
-      draggable: !isNavigating
-    })
-      .bindPopup(`<b>Varış:</b> ${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`)
-      .addTo(mGroup);
+    if (hasActiveDestination) {
+      const endMarker = L.marker([toPoint.lat, toPoint.lng], {
+        icon: makeEndpointPin('B', '#f43f5e'),
+        draggable: !isNavigating
+      })
+        .bindPopup(`<b>Varış:</b> ${toPoint.neighborhood}, ${toPoint.district}, ${toPoint.province}`)
+        .addTo(mGroup);
 
-    endMarker.on('dragend', () => {
-      const p = endMarker.getLatLng();
-      if (onDragRef.current) onDragRef.current('to', p.lat, p.lng);
-    });
+      endMarker.on('dragend', () => {
+        const p = endMarker.getLatLng();
+        if (onDragRef.current) onDragRef.current('to', p.lat, p.lng);
+      });
+    }
 
     const makePoiPin = (sym, bg) =>
       L.divIcon({
@@ -429,21 +439,23 @@ export default function NavMapCanvas({
         iconAnchor: [12, 12]
       });
 
-    for (const m of itinerary?.markers || []) {
-      if (m.type === 'start' || m.type === 'end') continue;
-      const styleMap = {
-        toll: ['₺', '#f59e0b'],
-        ferry: ['F', '#0284c7'],
-        airport: ['✈', '#0ea5e9'],
-        hub: ['M', '#0d9488']
-      };
-      const [sym, bg] = styleMap[m.type] || ['•', '#475569'];
-      L.marker([m.lat, m.lng], { icon: makePoiPin(sym, bg) })
-        .bindPopup(`<b>${m.label}</b>`)
-        .addTo(mGroup);
+    if (hasFullRoute) {
+      for (const m of itinerary?.markers || []) {
+        if (m.type === 'start' || m.type === 'end') continue;
+        const styleMap = {
+          toll: ['₺', '#f59e0b'],
+          ferry: ['F', '#0284c7'],
+          airport: ['✈', '#0ea5e9'],
+          hub: ['M', '#0d9488']
+        };
+        const [sym, bg] = styleMap[m.type] || ['•', '#475569'];
+        L.marker([m.lat, m.lng], { icon: makePoiPin(sym, bg) })
+          .bindPopup(`<b>${m.label}</b>`)
+          .addTo(mGroup);
+      }
     }
 
-    if (!isNavigating && poly.length >= 2) {
+    if (!isNavigating && hasFullRoute && poly.length >= 2) {
       try {
         const isDesktop = window.innerWidth >= 768;
         map.fitBounds(L.latLngBounds(poly), {
@@ -454,9 +466,15 @@ export default function NavMapCanvas({
       } catch {
         map.setView([fromPoint.lat, fromPoint.lng], 10);
       }
+    } else if (!isNavigating && hasActiveOrigin && !hasActiveDestination) {
+      map.setView([fromPoint.lat, fromPoint.lng], 13, { animate: true });
+    } else if (!isNavigating && !hasActiveOrigin && hasActiveDestination) {
+      map.setView([toPoint.lat, toPoint.lng], 13, { animate: true });
     }
   }, [
     leafletReady,
+    hasActiveOrigin,
+    hasActiveDestination,
     fromPoint.lat,
     fromPoint.lng,
     fromPoint.neighborhood,
@@ -486,6 +504,7 @@ export default function NavMapCanvas({
     if (
       !showTrafficLayer ||
       isFreeDrive ||
+      !(hasActiveOrigin && hasActiveDestination) ||
       Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0 ||
       !trafficReport ||
       !Array.isArray(trafficReport.segments) ||
@@ -533,6 +552,8 @@ export default function NavMapCanvas({
     }
   }, [
     leafletReady,
+    hasActiveOrigin,
+    hasActiveDestination,
     showTrafficLayer,
     isFreeDrive,
     isNavigating,
@@ -993,6 +1014,18 @@ export default function NavMapCanvas({
     if (cameraMode === 'chase3d') {
       setCameraMode('north2d');
       setSmoothHeadingDeg(0);
+    }
+    if (!hasActiveOrigin && !hasActiveDestination) {
+      mapRef.current.setView([fromPoint.lat, fromPoint.lng], 11, { animate: true });
+      return;
+    }
+    if (hasActiveOrigin && !hasActiveDestination) {
+      mapRef.current.setView([fromPoint.lat, fromPoint.lng], 13, { animate: true });
+      return;
+    }
+    if (!hasActiveOrigin && hasActiveDestination) {
+      mapRef.current.setView([toPoint.lat, toPoint.lng], 13, { animate: true });
+      return;
     }
     const poly =
       Array.isArray(itinerary?.polyline) && itinerary.polyline.length >= 2

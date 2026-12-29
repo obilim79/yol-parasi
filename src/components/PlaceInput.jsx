@@ -704,6 +704,7 @@ export default function PlaceInput({
   darkMode = true,
   isPickActive = false,
   onSelectPlace,
+  onClear,
   onRequestMapPick,
   onGpsDetected,
   onGpsFallbackNeeded
@@ -867,6 +868,7 @@ export default function PlaceInput({
     setEditing(true);
     setOpen(false);
     setPickerOpen(false);
+    if (onClear) onClear();
     setTimeout(() => inputRef.current?.focus(), 10);
   };
 
