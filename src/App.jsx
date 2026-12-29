@@ -447,6 +447,7 @@ export default function App() {
   const [isSimulating, setIsSimulating] = useState(false);
   const [simSpeed, setSimSpeed] = useState(30);
   const [currentKm, setCurrentKm] = useState(0);
+  const [simElapsedSec, setSimElapsedSec] = useState(0);
   const [autoFollow, setAutoFollow] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [isRealGpsTracking, setIsRealGpsTracking] = useState(false);
@@ -1170,9 +1171,9 @@ export default function App() {
     return { perKmUrban, perKmHighway, avgPerKm };
   }, [activeVehicle.fuel, activeVehicle.city, activeVehicle.highway, fuelPrices, calculationResult?.unitPrice, calculationResult?.effCityCons, calculationResult?.effHwyCons]);
 
-  // Serbest sürüş geçen süre sayacı
+  // Canlı navigasyon & serbest sürüş geçen süre sayacı (her saniye canlı akar!)
   useEffect(() => {
-    if (!isNavigating || !isFreeDrive || !freeDriveStartMs) return;
+    if (!isNavigating) return;
     setFreeDriveNowMs(Date.now());
     const t = setInterval(() => setFreeDriveNowMs(Date.now()), 1000);
     return () => clearInterval(t);
@@ -1182,6 +1183,16 @@ export default function App() {
     isFreeDrive && freeDriveStartMs
       ? Math.max(0, Math.floor((freeDriveNowMs - freeDriveStartMs) / 60000))
       : 0;
+
+  const elapsedNavSec =
+    isFreeDrive || isRealGpsTracking
+      ? Math.max(
+          0,
+          Math.floor(
+            (freeDriveNowMs - (freeDriveStartMs || tripStartMsRef.current || freeDriveNowMs)) / 1000
+          )
+        )
+      : Math.max(0, Math.round(simElapsedSec));
 
   // Canlı OpenStreetMap Overpass Hız Limiti & Trafik Levhası Çekici (~350m hücre önbellekli)
   const navCoordLat =
@@ -1401,6 +1412,7 @@ export default function App() {
   // Rota veya mod değiştiğinde rota konumunu sıfırla (NOT: Gerçek GPS odometresi & gerçekleşen maliyet ASLA sıfırlanmaz!)
   useEffect(() => {
     setCurrentKm(0);
+    setSimElapsedSec(0);
     if (!isRealGpsRef.current) {
       setIsSimulating(false);
     }
@@ -1486,6 +1498,7 @@ export default function App() {
 
     const timer = setInterval(() => {
       simTickRef.current += 1;
+      setSimElapsedSec((s) => s + simSpeed * (tickMs / 1000));
       setCurrentKm((prev) => {
         const dyn = computeDynamicSegmentSpeed({
           currentKm: prev,
@@ -2451,6 +2464,7 @@ export default function App() {
     isNavigatingRef.current = true;
     setIsNavigating(true);
     setCurrentKm(0);
+    setSimElapsedSec(0);
     liveSpeedRef.current = 0;
     setLiveSpeedKmh(0);
     setIsSimulating(true);
@@ -4408,6 +4422,7 @@ export default function App() {
           isRerouting={isRerouting}
           activeVehicleName={activeVehicle.nickname || `${activeVehicle.brand} ${activeVehicle.model}`}
           freeDriveElapsedMin={freeDriveElapsedMin}
+          elapsedNavSec={elapsedNavSec}
           freeDrivePerKmRate={activeVehicleRates.avgPerKm}
           trafficReport={routeTrafficReport}
           trafficAhead={trafficAheadAlert}
@@ -4447,6 +4462,9 @@ export default function App() {
           onChangeSimSpeed={(val) => setSimSpeed(val)}
           onScrubKm={(nextKm) => {
             setCurrentKm(nextKm);
+            const totalKmSafe = Math.max(0.1, Number(itinerary?.totalDistanceKm) || 1);
+            const totalDurSec = Math.max(60, (Number(itinerary?.totalDurationMin) || 10) * 60);
+            setSimElapsedSec(Math.round((nextKm / totalKmSafe) * totalDurSec));
             if (!isRealGpsTracking) {
               const dyn = computeDynamicSegmentSpeed({
                 currentKm: nextKm,
@@ -4464,6 +4482,7 @@ export default function App() {
           }}
           onResetSim={() => {
             setCurrentKm(0);
+            setSimElapsedSec(0);
             setGpsOdometerKm(0);
             setGpsAccruedFuelCost(0);
             setGpsAccruedTollCost(0);

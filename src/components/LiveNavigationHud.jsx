@@ -245,6 +245,17 @@ function formatEtaClock(remainingMin) {
   return `${hh}:${mm}`;
 }
 
+function formatElapsedTimeTr(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs} sa ${String(mins).padStart(2, '0')} dk`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 // ============================================================================
 // ANA CANLI NAVİGASYON HUD BİLEŞENİ (PRO COCKPIT ŞABLONU)
 // ============================================================================
@@ -253,6 +264,7 @@ export default function LiveNavigationHud({
   isRerouting = false,
   activeVehicleName = '',
   freeDriveElapsedMin = 0,
+  elapsedNavSec = 0,
   freeDrivePerKmRate = 0,
   trafficReport = null,
   trafficAhead = null,
@@ -688,21 +700,26 @@ export default function LiveNavigationHud({
       <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
         <div
           data-testid="live-bottom-hud"
-          className="rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-4 py-3 space-y-2.5"
+          className="rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-3.5 py-2 space-y-1.5"
         >
           {isFreeDrive ? (
             /* SERBEST NAVİGASYON ALT TAKSİMETRE ÇUBUĞU (ROTA OLMADAN CANLI MALİYET & KM) */
-            <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
-                  {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                  })}{' '}
-                  ₺
+                <div
+                  data-testid="live-cash-total"
+                  className="inline-flex items-baseline gap-1 whitespace-nowrap text-[22px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
+                >
+                  <span>
+                    {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}
+                  </span>
+                  <span className="text-lg sm:text-2xl">₺</span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
-                  <span data-testid="live-fuel-amount-badge" className="text-slate-300 tabular-nums">
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-bold">
+                  <span data-testid="live-fuel-amount-badge" className="text-slate-300 tabular-nums whitespace-nowrap">
                     Yakıt:{' '}
                     <b className="text-emerald-300">
                       {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
@@ -712,7 +729,7 @@ export default function LiveNavigationHud({
                     </span>
                   </span>
                   {Number(liveTollAndOtherCost) > 0 && (
-                    <span className="text-amber-300">
+                    <span className="text-amber-300 whitespace-nowrap">
                       Gişe: <b>{Math.round(Number(liveTollAndOtherCost) || 0)} ₺</b>
                     </span>
                   )}
@@ -732,15 +749,15 @@ export default function LiveNavigationHud({
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 <div className="text-right">
-                  <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
+                  <div className="flex items-center justify-end gap-1 text-base sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
                     <Compass className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>{formatDistTr(Number(effectiveDrivenKm) || 0)}</span>
                   </div>
-                  <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] font-bold text-slate-300 tabular-nums">
-                    <Clock className="w-3 h-3 text-slate-400" />
-                    <span>{freeDriveElapsedMin === 0 ? '<1 dk' : formatDurationTr(freeDriveElapsedMin)}</span>
+                  <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
+                    <Clock className="w-3 h-3 text-emerald-400" />
+                    <span data-testid="live-elapsed-time">Geçen {formatElapsedTimeTr(elapsedNavSec)}</span>
                     <span className="text-emerald-300/90">· Serbest</span>
                   </div>
                 </div>
@@ -750,9 +767,9 @@ export default function LiveNavigationHud({
                   onClick={onStopNavigation}
                   title="Serbest Navigasyonu Bitir"
                   aria-label="Bitir"
-                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -761,7 +778,7 @@ export default function LiveNavigationHud({
               {/* Üst Yol Çizelge Doğrusu (Trafik Katmanı Açıkken Mavi/Yeşil/Sarı/Kırmızı Gerçek Trafik Şeridi!) */}
               <div className="relative flex items-center">
                 <div
-                  className="relative w-full h-2 rounded-full bg-white/15 overflow-hidden flex"
+                  className="relative w-full h-1.5 rounded-full bg-white/15 overflow-hidden flex"
                   role="progressbar"
                   aria-label="Yol Çizelge Doğrusu"
                   aria-valuenow={Math.round(Number(progressPct) || 0)}
@@ -814,26 +831,31 @@ export default function LiveNavigationHud({
                 )}
               </div>
 
-              {/* Ana Satır: Sol Gerçekleşen & Tahmin | Sağ Kalan km, Varış Saati, Süre, Trafik Gecikmesi | Çıkış X */}
-              <div className="flex items-center justify-between gap-2.5">
+              {/* Ana Satır: Sol Gerçekleşen (₺ YANINDA!) & Tahmin | Sağ Kalan km, Geçen Süre (canlı artar), Varış Saati | Çıkış X */}
+              <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-2xl sm:text-3xl font-black tabular-nums text-emerald-400 leading-none">
-                    {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2
-                    })}{' '}
-                    ₺
+                  <div
+                    data-testid="live-cash-total"
+                    className="inline-flex items-baseline gap-1 whitespace-nowrap text-[22px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
+                  >
+                    <span>
+                      {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2
+                      })}
+                    </span>
+                    <span className="text-lg sm:text-2xl">₺</span>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold">
-                    <span className="text-slate-300">Gerçekleşen</span>
-                    <span className="text-slate-400">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] font-bold leading-tight">
+                    <span className="text-slate-300 whitespace-nowrap">Gerçekleşen</span>
+                    <span className="text-slate-400 whitespace-nowrap">
                       Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
                     </span>
                     {isRealGpsTracking && (
                       <>
                         <span
                           data-testid="live-fuel-amount-badge"
-                          className="text-amber-300 font-black tabular-nums"
+                          className="text-amber-300 font-black tabular-nums whitespace-nowrap"
                         >
                           · {formattedFuelUnits} {fuelUnitSymbol}
                         </span>
@@ -841,7 +863,7 @@ export default function LiveNavigationHud({
                           type="button"
                           onClick={onToggleRealGps}
                           title="Canlı GPS Takibini Durdur"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
                         >
                           <LocateFixed className="w-2.5 h-2.5" />
                           GPS Aktif
@@ -851,21 +873,34 @@ export default function LiveNavigationHud({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <div className="text-right">
-                    <div className="flex items-center justify-end gap-1.5 text-lg sm:text-xl font-black tabular-nums text-white leading-none">
-                      <Route className="w-4 h-4 text-slate-400 shrink-0" />
+                    <div className="flex items-center justify-end gap-1.5 text-base sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
+                      <Route className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span>{formatDistTr(Number(remainingKm) || 0)}</span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] font-bold text-slate-300 tabular-nums flex-wrap">
-                      <span className="inline-flex items-center gap-1" title="Tahmini Varış Saati">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        {etaClock}
+                      <span className="text-[11px] font-extrabold text-sky-300">
+                        · {formatDurationTr(Number(remainingMin) || 0)}
                       </span>
-                      <span className="text-sky-300">{formatDurationTr(Number(remainingMin) || 0)}</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
+                      <span
+                        data-testid="live-elapsed-time"
+                        className="inline-flex items-center gap-0.5 text-emerald-300"
+                        title="Yolculukta geçen süre (canlı sayar)"
+                      >
+                        <Clock className="w-3 h-3 text-emerald-400" />
+                        Geçen {formatElapsedTimeTr(elapsedNavSec)}
+                      </span>
+                      <span
+                        data-testid="live-eta-clock"
+                        className="text-slate-400"
+                        title="Tahmini Varış Saati"
+                      >
+                        Varış {etaClock}
+                      </span>
                       {showTrafficLayer && trafficDelayMin > 0 && (
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
+                          className={`px-1 py-0.5 rounded text-[9px] font-black leading-none ${
                             trafficDelayMin >= 6
                               ? 'bg-red-500/25 text-red-300'
                               : 'bg-yellow-500/25 text-yellow-300'
@@ -875,9 +910,6 @@ export default function LiveNavigationHud({
                           +{trafficDelayMin} dk
                         </span>
                       )}
-                      <span className="hidden sm:inline text-orange-300/90" title="Gerçek Gidilen Mesafe">
-                        · {formatDistTr(Number(effectiveDrivenKm) || 0)}
-                      </span>
                     </div>
                   </div>
 
@@ -886,20 +918,20 @@ export default function LiveNavigationHud({
                     onClick={onStopNavigation}
                     title="Navigasyonu Bitir"
                     aria-label="Bitir"
-                    className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+                    className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
                   >
-                    <X className="w-5 h-5" />
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
               {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
               {!isRealGpsTracking && (
-                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
                     <span
                       data-testid="live-fuel-amount-badge"
-                      className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums"
+                      className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap"
                     >
                       Yakıt:{' '}
                       <b className="text-emerald-400">
@@ -910,13 +942,13 @@ export default function LiveNavigationHud({
                         {formattedFuelUnits} {fuelUnitSymbol}
                       </b>
                     </span>
-                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums">
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap">
                       Gişe/Bilet:{' '}
                       <b className="text-amber-400">
                         {Math.round(Number(liveTollAndOtherCost) || 0).toLocaleString('tr-TR')} ₺
                       </b>
                     </span>
-                    <span className="px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300">
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300 whitespace-nowrap">
                       Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
                     </span>
                   </div>
