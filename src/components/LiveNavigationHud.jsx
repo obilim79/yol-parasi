@@ -288,6 +288,8 @@ export default function LiveNavigationHud({
   currentKm,
   totalDistanceKm,
   isRealGpsTracking,
+  gpsFixState = 'idle',
+  gpsAccuracyM = null,
   isSimulating,
   simSpeed,
   voiceEnabled,
@@ -311,6 +313,25 @@ export default function LiveNavigationHud({
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
+  const gpsBadgeLabel = !isRealGpsTracking
+    ? 'GPS Bağla'
+    : gpsFixState === 'locked'
+    ? Number.isFinite(Number(gpsAccuracyM)) && Number(gpsAccuracyM) > 0
+      ? `GPS ±${Math.round(Number(gpsAccuracyM))}m`
+      : 'GPS Kilitli'
+    : gpsFixState === 'weak'
+    ? 'GPS Zayıf'
+    : 'GPS Aranıyor...';
+  const gpsBadgeToneClass = !isRealGpsTracking
+    ? 'bg-sky-600/90 hover:bg-sky-500 border-sky-400/70 text-white'
+    : gpsFixState === 'locked'
+    ? 'bg-emerald-600/90 hover:bg-emerald-500 border-emerald-400/70 text-white'
+    : 'bg-amber-600/90 hover:bg-amber-500 border-amber-300/70 text-white';
+  const gpsDotClass = !isRealGpsTracking
+    ? 'bg-slate-400'
+    : gpsFixState === 'locked'
+    ? 'bg-emerald-400 animate-pulse'
+    : 'bg-amber-400 animate-pulse';
   const gantry = isFreeDrive ? null : roadHud?.gantry;
   const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
   const trafficSegments = Array.isArray(trafficReport?.segments) ? trafficReport.segments : [];
@@ -388,11 +409,7 @@ export default function LiveNavigationHud({
                 {/* Seçili Araç & Anlık km Maliyet Şeridi */}
                 <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-200/90">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        isRealGpsTracking ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
-                      }`}
-                    />
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${gpsDotClass}`} />
                     <span className="truncate text-white/95">
                       {activeVehicleName || 'Seçili Araç'}
                     </span>
@@ -439,9 +456,22 @@ export default function LiveNavigationHud({
                 {/* "sonra" Alt Şeridi */}
                 <div className="bg-[#081326]/95 border-t border-white/10 px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold text-sky-200/90">
                   {isRealGpsTracking && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[9px] font-black shrink-0">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      GPS
+                    <span
+                      data-testid="live-top-gps-pill"
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[9px] font-black shrink-0 ${
+                        gpsFixState === 'locked'
+                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                          : 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${gpsDotClass}`} />
+                      {gpsFixState === 'locked'
+                        ? Number.isFinite(Number(gpsAccuracyM)) && Number(gpsAccuracyM) > 0
+                          ? `±${Math.round(Number(gpsAccuracyM))}m`
+                          : 'GPS'
+                        : gpsFixState === 'weak'
+                        ? 'Zayıf'
+                        : 'Aranıyor'}
                     </span>
                   )}
                   <span className="text-sky-300/80 shrink-0">sonra</span>
@@ -735,16 +765,13 @@ export default function LiveNavigationHud({
                   )}
                   <button
                     type="button"
+                    data-testid="live-gps-status-btn"
                     onClick={onToggleRealGps}
                     title={isRealGpsTracking ? 'Canlı GPS Takibini Durdur' : 'Canlı GPS Bağla'}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[9px] font-black text-white transition ${
-                      isRealGpsTracking
-                        ? 'bg-emerald-600/90 hover:bg-emerald-500 border-emerald-400/70'
-                        : 'bg-sky-600/90 hover:bg-sky-500 border-sky-400/70'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[9px] font-black transition whitespace-nowrap ${gpsBadgeToneClass}`}
                   >
                     <LocateFixed className="w-2.5 h-2.5" />
-                    {isRealGpsTracking ? 'GPS Aktif' : 'GPS Bağla'}
+                    {gpsBadgeLabel}
                   </button>
                 </div>
               </div>
@@ -753,7 +780,7 @@ export default function LiveNavigationHud({
                 <div className="text-right">
                   <div className="flex items-center justify-end gap-1 text-base sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
                     <Compass className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{formatDistTr(Number(effectiveDrivenKm) || 0)}</span>
+                    <span data-testid="live-driven-km">{formatDistTr(Number(effectiveDrivenKm) || 0)}</span>
                   </div>
                   <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
                     <Clock className="w-3 h-3 text-emerald-400" />
@@ -859,14 +886,21 @@ export default function LiveNavigationHud({
                         >
                           · {formattedFuelUnits} {fuelUnitSymbol}
                         </span>
+                        <span
+                          data-testid="live-driven-km"
+                          className="text-emerald-300 font-black tabular-nums whitespace-nowrap"
+                        >
+                          · {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                        </span>
                         <button
                           type="button"
+                          data-testid="live-gps-status-btn"
                           onClick={onToggleRealGps}
                           title="Canlı GPS Takibini Durdur"
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sky-600/90 hover:bg-sky-500 border border-sky-400/70 text-[9px] font-black text-white transition"
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[9px] font-black transition whitespace-nowrap ${gpsBadgeToneClass}`}
                         >
                           <LocateFixed className="w-2.5 h-2.5" />
-                          GPS Aktif
+                          {gpsBadgeLabel}
                         </button>
                       </>
                     )}

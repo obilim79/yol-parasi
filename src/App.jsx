@@ -457,6 +457,7 @@ export default function App() {
   const [tripSummaryModal, setTripSummaryModal] = useState(null);
 
   // ROTA DIŞI YENİDEN HESAPLAMADA SIFIRLANMAYAN GERÇEK GPS ODOMETRE, FİZİK & MALİYET DEFTERİ
+  const [gpsFixState, setGpsFixState] = useState('idle'); // 'idle' | 'connecting' | 'locked' | 'weak'
   const [gpsOdometerKm, setGpsOdometerKm] = useState(0);
   const [gpsAccruedFuelCost, setGpsAccruedFuelCost] = useState(0);
   const [gpsAccruedTollCost, setGpsAccruedTollCost] = useState(0);
@@ -479,6 +480,10 @@ export default function App() {
   const simTickRef = useRef(0);
   const itineraryRef = useRef(null);
   const prevGpsFixRef = useRef(null);
+  const prevOdoFixRef = useRef(null);
+  const gpsOdometerKmRef = useRef(0);
+  const lastGpsFixAtRef = useRef(0);
+  const gpsFallbackTimerRef = useRef(null);
   const prevGpsAltRef = useRef(null);
   const wasStoppedRef = useRef(false);
   const stopAndGoCountRef = useRef(0);
@@ -1556,6 +1561,7 @@ export default function App() {
     Number(calculationResult?.unitPrice) ||
     78.4;
   routeElevationRef.current = routeElevation;
+  gpsOdometerKmRef.current = gpsOdometerKm;
 
   // CANLI ROTA DIŞI ANLIK YENİDEN ROTA ÇİZİMİ (Hızlı OSRM / Backend Yarışı + Valhalla Yedeği — Maliyet & Odometre SIFIRLANMAZ!)
   const triggerLiveReroute = useCallback(
@@ -1799,8 +1805,12 @@ export default function App() {
     [showToast]
   );
 
-  // Gerçek GPS Takibi (2 Aşamalı Dayanıklı watchPosition + Gerçek Hız/Yön + Odometre Maliyeti + Serbest Sürüş + Anlık Rota Dışı Yeniden Çizim + WakeLock)
+  // Gerçek GPS Takibi (Anında Senkron watchPosition + Mikro-Adım Korumalı Odometre + Hız Yedeği + Arkaplan Uyanma + WakeLock)
   const stopRealGpsTracking = useCallback(() => {
+    if (gpsFallbackTimerRef.current) {
+      clearTimeout(gpsFallbackTimerRef.current);
+      gpsFallbackTimerRef.current = null;
+    }
     if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(gpsWatchRef.current);
       gpsWatchRef.current = null;
@@ -1814,48 +1824,124 @@ export default function App() {
       wakeLockRef.current = null;
     }
     prevGpsFixRef.current = null;
+    prevOdoFixRef.current = null;
+    lastGpsFixAtRef.current = 0;
     gpsFirstFixRef.current = false;
     offRouteHitsRef.current = 0;
     isReroutingRef.current = false;
     setIsRerouting(false);
     isRealGpsRef.current = false;
     setIsRealGpsTracking(false);
+    setGpsFixState('idle');
   }, []);
 
   useEffect(() => () => stopRealGpsTracking(), [stopRealGpsTracking]);
 
   const startGpsWatchWithOptions = useCallback(
     (highAccuracy) => {
-      if (gpsWatchRef.current !== null && navigator.geolocation) {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+      if (gpsFallbackTimerRef.current) {
+        clearTimeout(gpsFallbackTimerRef.current);
+        gpsFallbackTimerRef.current = null;
+      }
+      if (gpsWatchRef.current !== null) {
         navigator.geolocation.clearWatch(gpsWatchRef.current);
         gpsWatchRef.current = null;
       }
       gpsStageRef.current = highAccuracy ? 'high' : 'low';
 
       const handleGpsSuccess = (pos) => {
-        const { latitude, longitude, accuracy, heading, speed, altitude } = pos.coords;
-        const nowMs = pos.timestamp || Date.now();
-        const prevFix = prevGpsFixRef.current;
+        if (!isRealGpsRef.current) return;
+        const { latitude, longitude, accuracy, heading, speed, altitude } = pos.coords || {};
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
 
-        // 1. Gerçek hız, ivmelenme, eğim & yön: iOS Safari speed/heading null döndürürse ardışık GPS noktalarından hesapla
-        let kmh = Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : null;
+        const nowMs = pos.timestamp || Date.now();
+        const rawAccuracy = Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 25;
+        const prevFix = prevGpsFixRef.current;
+        const prevOdoFix = prevOdoFixRef.current;
+
+        lastGpsFixAtRef.current = Date.now();
+        if (gpsFallbackTimerRef.current) {
+          clearTimeout(gpsFallbackTimerRef.current);
+          gpsFallbackTimerRef.current = null;
+        }
+        setGpsFixState('locked');
+
+        // 1. Gerçek hız, ivmelenme, eğim & yön (speed null VEYA 0 dönüp araç hareket ediyorsa konum farkından hesapla!)
+        const gpsReportedKmh =
+          Number.isFinite(speed) && speed >= 0 ? Math.round(speed * 3.6) : null;
+        let kmh = gpsReportedKmh !== null && gpsReportedKmh > 0 ? gpsReportedKmh : null;
         let resolvedHeading =
-          Number.isFinite(heading) && heading >= 0 && heading <= 360 ? heading : undefined;
+          Number.isFinite(heading) &&
+          heading >= 0 &&
+          heading <= 360 &&
+          (gpsReportedKmh === null || gpsReportedKmh >= 3)
+            ? heading
+            : undefined;
 
         let validMovedKm = 0;
         let dtSec = 1;
         let accelMs2 = 0;
         let measuredGradePct = 0;
+        let odoImpliedKmh = 0;
+
+        // 1a. Odometre ankrajı (prevOdoFixRef): 1 Hz şehir içi mikro-adımlar (1.5–3.8m) ASLA yutulmaz, birikerek eşiği geçince yazılır!
+        if (!prevOdoFix) {
+          prevOdoFixRef.current = { lat: latitude, lng: longitude, ts: nowMs };
+        } else {
+          const odoMovedKm = calculateHaversineKm(prevOdoFix.lat, prevOdoFix.lng, latitude, longitude);
+          const odoMovedMeters = odoMovedKm * 1000;
+          const rawOdoDtSec = Math.max(0.5, (nowMs - prevOdoFix.ts) / 1000);
+          odoImpliedKmh = (odoMovedKm / rawOdoDtSec) * 3600;
+
+          if (kmh === null && odoMovedMeters >= 3 && odoImpliedKmh >= 3 && odoImpliedKmh <= 240) {
+            kmh = Math.min(220, Math.round(odoImpliedKmh));
+          }
+
+          if (resolvedHeading === undefined && odoMovedMeters >= 3) {
+            const toRad = (d) => (d * Math.PI) / 180;
+            const y = Math.sin(toRad(longitude - prevOdoFix.lng)) * Math.cos(toRad(latitude));
+            const x =
+              Math.cos(toRad(prevOdoFix.lat)) * Math.sin(toRad(latitude)) -
+              Math.sin(toRad(prevOdoFix.lat)) *
+                Math.cos(toRad(latitude)) *
+                Math.cos(toRad(longitude - prevOdoFix.lng));
+            resolvedHeading = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+          }
+
+          // Adaptif GPS sapma filtresi: hareket halindeyken 3m, dururken doğruluk oranlı 4–20m; Wi-Fi/baz (<=600m) destekli!
+          const minStepM =
+            (kmh || 0) >= 6 ? 3 : Math.max(4, Math.min(20, rawAccuracy * 0.25));
+          const accuracyOk =
+            rawAccuracy <= 600 || (rawAccuracy <= 1500 && odoMovedMeters >= rawAccuracy * 0.5);
+
+          if (
+            odoMovedMeters >= minStepM &&
+            odoMovedMeters <= 5000 &&
+            odoImpliedKmh <= 260 &&
+            accuracyOk
+          ) {
+            validMovedKm = odoMovedKm;
+            prevOdoFixRef.current = { lat: latitude, lng: longitude, ts: nowMs };
+          } else if (odoMovedMeters > 5000) {
+            // Şehirler arası ani soğuk kilit sıçramasını kilometreye yazmadan yeni ankraj yap
+            prevOdoFixRef.current = { lat: latitude, lng: longitude, ts: nowMs };
+          }
+        }
 
         if (prevFix) {
           const movedKm = calculateHaversineKm(prevFix.lat, prevFix.lng, latitude, longitude);
           const movedMeters = movedKm * 1000;
-          dtSec = Math.max(0.5, Math.min(12, (nowMs - prevFix.ts) / 1000));
-          const impliedKmh = (movedKm / dtSec) * 3600;
+          dtSec = Math.max(0.5, Math.min(15, (nowMs - prevFix.ts) / 1000));
+          const rawStepDtSec = Math.max(0.5, (nowMs - prevFix.ts) / 1000);
+          const impliedKmh = (movedKm / rawStepDtSec) * 3600;
           if (kmh === null) {
-            kmh = movedMeters >= 2.5 ? Math.min(220, Math.round(impliedKmh)) : 0;
+            kmh =
+              movedMeters >= 2.5 && impliedKmh <= 240
+                ? Math.min(220, Math.round(impliedKmh))
+                : gpsReportedKmh ?? 0;
           }
-          if (resolvedHeading === undefined && movedMeters >= 4) {
+          if (resolvedHeading === undefined && movedMeters >= 3) {
             const toRad = (d) => (d * Math.PI) / 180;
             const y = Math.sin(toRad(longitude - prevFix.lng)) * Math.cos(toRad(latitude));
             const x =
@@ -1894,17 +1980,6 @@ export default function App() {
               prevGpsAltRef.current = { lat: latitude, lng: longitude, alt: altitude };
             }
           }
-
-          // 2. GERÇEK ODOMETRE & MALİYET BİRİKİMİ (Rota dışına çıkılsa da sıfırlanmaz!)
-          // Sabit dururken GPS sapmasını (<=4m) ve sıçrama hatalarını (>1.2km veya >240 km/s) filtrele
-          if (
-            movedMeters >= 4 &&
-            movedMeters <= 1200 &&
-            impliedKmh <= 240 &&
-            (accuracy || 25) <= 150
-          ) {
-            validMovedKm = movedKm;
-          }
         }
         if (kmh === null) kmh = 0;
         if (kmh > maxSpeedKmhRef.current) maxSpeedKmhRef.current = kmh;
@@ -1916,7 +1991,7 @@ export default function App() {
         setLiveGpsPos({
           lat: latitude,
           lng: longitude,
-          accuracy: Math.round(accuracy || 25),
+          accuracy: Math.round(rawAccuracy),
           heading: resolvedHeading,
           speedKmh: kmh
         });
@@ -1925,7 +2000,7 @@ export default function App() {
         if (!prevFix || validMovedKm > 0) {
           setGpsDrivenTrail((prev) => {
             const last = prev[prev.length - 1];
-            if (last && calculateHaversineKm(last[0], last[1], latitude, longitude) * 1000 < 5) {
+            if (last && calculateHaversineKm(last[0], last[1], latitude, longitude) * 1000 < 4) {
               return prev;
             }
             const next = [...prev, [latitude, longitude]];
@@ -1940,40 +2015,53 @@ export default function App() {
         const activeGrade =
           Math.abs(measuredGradePct) >= 0.5
             ? measuredGradePct
-            : sampleGradeAtKm(routeElevationRef.current, gpsOdometerKm);
+            : sampleGradeAtKm(routeElevationRef.current, gpsOdometerKmRef.current);
 
-        const phys = computeLivePhysicsConsumption({
-          speedKmh: kmh,
-          accelMs2,
-          gradePct: activeGrade,
-          stopAndGoIntensity,
-          vehicle: effVeh,
-          fuelPrice: unitPrice,
-          baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
-          baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
-        });
-
-        // 2b. Rölanti bekleme yakıtı (trafikte dururken geçen süre) + hareket halinde fizik bazlı yakıt hesabı
-        if (prevFix && kmh < 2.5 && dtSec > 0 && dtSec <= 12) {
+        // 2b. ÖNCE gerçek mesafe varsa hareket fiziğiyle yakıt & maliyet işle (speed:0 bildiren cihazlarda bile asla 0 ₺ olmaz!)
+        if (validMovedKm > 0) {
+          const movementSpeedKmh = Math.max(kmh, Math.min(180, Math.round(odoImpliedKmh || 0)), 8);
+          const physMove = computeLivePhysicsConsumption({
+            speedKmh: movementSpeedKmh,
+            accelMs2,
+            gradePct: activeGrade,
+            stopAndGoIntensity: stopGoIntensity,
+            vehicle: effVeh,
+            fuelPrice: unitPrice,
+            baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
+            baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
+          });
+          const isTaxiMode = !isFreeDriveRef.current && curItin?.modeId === 'pure_taxi';
+          const cr = isFreeDriveRef.current ? null : curItin?.continuousRate;
+          const perKmRate = isTaxiMode
+            ? Number(cr?.perKmUrban) || physMove.instantCostPerKm
+            : physMove.instantCostPerKm;
+          const deltaCost = validMovedKm * perKmRate;
+          const deltaUnits = validMovedKm * (physMove.instantUnitsPer100 / 100);
+          const nextOdo = Number((gpsOdometerKmRef.current + validMovedKm).toFixed(3));
+          gpsOdometerKmRef.current = nextOdo;
+          setGpsOdometerKm(nextOdo);
+          setGpsAccruedFuelCost((prev) => Number((prev + deltaCost).toFixed(3)));
+          setGpsAccruedLiters((prev) => Number((prev + deltaUnits).toFixed(4)));
+        } else if (prevFix && kmh < 2.5 && dtSec > 0 && dtSec <= 15) {
+          // Rölanti bekleme yakıtı (trafikte dururken geçen süre)
+          const physIdle = computeLivePhysicsConsumption({
+            speedKmh: 0,
+            accelMs2: 0,
+            gradePct: activeGrade,
+            stopAndGoIntensity: stopGoIntensity,
+            vehicle: effVeh,
+            fuelPrice: unitPrice,
+            baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
+            baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
+          });
           idleSecondsRef.current += dtSec;
           setLiveIdleSeconds(Math.round(idleSecondsRef.current));
-          const idleCost = phys.idleCostPerSec * dtSec;
-          const idleUnits = (phys.idleUnitsPerHour / 3600) * dtSec;
+          const idleCost = physIdle.idleCostPerSec * dtSec;
+          const idleUnits = (physIdle.idleUnitsPerHour / 3600) * dtSec;
           if (idleCost > 0) {
             setGpsAccruedFuelCost((prev) => Number((prev + idleCost).toFixed(3)));
             setGpsAccruedLiters((prev) => Number((prev + idleUnits).toFixed(4)));
           }
-        } else if (validMovedKm > 0) {
-          const isTaxiMode = !isFreeDriveRef.current && curItin?.modeId === 'pure_taxi';
-          const cr = isFreeDriveRef.current ? null : curItin?.continuousRate;
-          const perKmRate = isTaxiMode
-            ? Number(cr?.perKmUrban) || phys.instantCostPerKm
-            : phys.instantCostPerKm;
-          const deltaCost = validMovedKm * perKmRate;
-          const deltaUnits = validMovedKm * (phys.instantUnitsPer100 / 100);
-          setGpsOdometerKm((prev) => Number((prev + validMovedKm).toFixed(3)));
-          setGpsAccruedFuelCost((prev) => Number((prev + deltaCost).toFixed(3)));
-          setGpsAccruedLiters((prev) => Number((prev + deltaUnits).toFixed(4)));
         }
 
         // 2c. Gerçek GPS konumundan gişe / köprü geçişlerini doğrudan yakala (rota dışından veya serbest sürüşte geçilse bile!)
@@ -1999,7 +2087,7 @@ export default function App() {
             gpsFirstFixRef.current = true;
             showToast(
               'ok',
-              `Serbest Navigasyon GPS bağlandı (±${Math.round(accuracy || 20)} m) — sürüş maliyeti canlı işleniyor.`
+              `Serbest Navigasyon GPS bağlandı (±${Math.round(rawAccuracy)} m) — sürüş maliyeti canlı işleniyor.`
             );
           }
           return;
@@ -2020,7 +2108,7 @@ export default function App() {
           gpsFirstFixRef.current = true;
           showToast(
             'ok',
-            `Canlı GPS bağlandı (±${Math.round(accuracy || 20)} m) — gidilen gerçek km'den maliyet hesaplanıyor!`
+            `Canlı GPS bağlandı (±${Math.round(rawAccuracy)} m) — gidilen gerçek km'den maliyet hesaplanıyor!`
           );
           if (projected && projected.offRouteMeters > 90) {
             triggerLiveReroute(latitude, longitude, 'initial');
@@ -2048,6 +2136,7 @@ export default function App() {
       };
 
       const handleGpsError = (err) => {
+        if (!isRealGpsRef.current) return;
         if (err?.code === 1) {
           stopRealGpsTracking();
           const rawMsg = String(err?.message || '');
@@ -2086,44 +2175,103 @@ export default function App() {
           }
           return;
         }
-        // Geçici uydu gecikmesi (code 2 veya 3): GPS'i kapatma, Wi-Fi/baz istasyonu destekli moda geç!
-        if (gpsStageRef.current === 'high') {
+        // Geçici uydu gecikmesi (code 2 veya 3): kilitliyse watchPosition'ı ASLA öldürme; henüz kilitlenmediyse ağ destekli moda geç!
+        if (!gpsFirstFixRef.current && gpsStageRef.current === 'high') {
+          setGpsFixState('connecting');
           showToast(
             'info',
             `Uydu sinyali bekleniyor (${err?.message || 'zayıf sinyal'}) — Wi-Fi/Ağ destekli canlı GPS ile bağlanılıyor...`
           );
           startGpsWatchWithOptions(false);
         } else {
-          showToast(
-            'warn',
-            'GPS sinyali zayıf (kapalı alan olabilir) — açık alana çıktığınızda otomatik kilitlenecek.'
-          );
+          setGpsFixState('weak');
+          if (!gpsFirstFixRef.current) {
+            showToast(
+              'warn',
+              'GPS sinyali zayıf (kapalı alan olabilir) — dinleme açık, açık alana çıktığınızda otomatik kilitlenecek.'
+            );
+          }
         }
       };
 
-      const opts = highAccuracy
-        ? { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 }
+      const watchOpts = highAccuracy
+        ? { enableHighAccuracy: true, timeout: 30000, maximumAge: 3000 }
         : { enableHighAccuracy: false, timeout: 30000, maximumAge: 15000 };
 
-      // iOS Safari & Ana Ekran PWA uyumluluğu: önce senkron getCurrentPosition ile izin/kilidi uyandır,
-      // ardından kesintisiz watchPosition ile sürekli canlı takip et!
-      navigator.geolocation.getCurrentPosition(
-        (firstPos) => {
-          handleGpsSuccess(firstPos);
-          if (gpsWatchRef.current === null && navigator.geolocation) {
-            gpsWatchRef.current = navigator.geolocation.watchPosition(
-              handleGpsSuccess,
-              handleGpsError,
-              opts
-            );
-          }
-        },
+      // 1. KRİTİK DÜZELTME (iOS Safari / Chrome Android): watchPosition'ı doğrudan kullanıcı dokunuşu içinde SENKRON başlat!
+      gpsWatchRef.current = navigator.geolocation.watchPosition(
+        handleGpsSuccess,
         handleGpsError,
-        opts
+        watchOpts
       );
+
+      // 2. İlk kilit henüz alınmadıysa paralel hızlı ağ/önbellek konumu iste (watchPosition'ı engellemez, hatada iptal etmez!)
+      if (!gpsFirstFixRef.current) {
+        try {
+          navigator.geolocation.getCurrentPosition(
+            handleGpsSuccess,
+            () => {
+              // İlk hızlı kilit başarısız olursa ana watchPosition dinlemeye kesintisiz devam eder
+            },
+            { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      // 3. 10 saniye içinde yüksek hassasiyetli uydu kilidi gelmezse otomatik ağ-destekli izlemeye geç (asla kilitli kalmaz!)
+      if (highAccuracy && !gpsFirstFixRef.current) {
+        gpsFallbackTimerRef.current = setTimeout(() => {
+          if (isRealGpsRef.current && !gpsFirstFixRef.current && gpsStageRef.current === 'high') {
+            showToast(
+              'info',
+              'Uydu bağlantısı gecikti — hızlı Wi-Fi/Baz destekli canlı GPS devreye alınıyor...'
+            );
+            startGpsWatchWithOptions(false);
+          }
+        }, 10000);
+      }
     },
     [stopRealGpsTracking, showToast, triggerLiveReroute, triggerCheckpointBanner]
   );
+
+  // Mobil tarayıcı (iOS Safari / Android Chrome) arkaplandan dönünce veya ekran kilidinden uyanınca GPS & WakeLock'u otomatik canlandır
+  useEffect(() => {
+    if (!isRealGpsTracking) return;
+
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible' || !isRealGpsRef.current) return;
+      if (!wakeLockRef.current && navigator.wakeLock?.request) {
+        navigator.wakeLock
+          .request('screen')
+          .then((wl) => {
+            wakeLockRef.current = wl;
+          })
+          .catch(() => {});
+      }
+      const silentMs = Date.now() - (lastGpsFixAtRef.current || 0);
+      if (silentMs > 8000) {
+        setGpsFixState(gpsFirstFixRef.current ? 'weak' : 'connecting');
+        startGpsWatchWithOptions(true);
+      }
+    };
+
+    const watchdogId = setInterval(() => {
+      if (!isRealGpsRef.current) return;
+      if (gpsFirstFixRef.current && lastGpsFixAtRef.current > 0) {
+        if (Date.now() - lastGpsFixAtRef.current > 20000) {
+          setGpsFixState('weak');
+        }
+      }
+    }, 8000);
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(watchdogId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isRealGpsTracking, startGpsWatchWithOptions]);
 
   const toggleRealGpsTracking = () => {
     if (isRealGpsTracking) {
@@ -2145,9 +2293,12 @@ export default function App() {
 
     setIsSimulating(false);
     setIsRealGpsTracking(true);
+    setGpsFixState('connecting');
     isRealGpsRef.current = true;
     gpsFirstFixRef.current = false;
     prevGpsFixRef.current = null;
+    prevOdoFixRef.current = null;
+    lastGpsFixAtRef.current = 0;
     offRouteHitsRef.current = 0;
     lastRerouteMsRef.current = 0;
     showToast('info', 'Canlı GPS uydusu bağlanıyor... Lütfen konum iznini onaylayın.');
@@ -2307,6 +2458,19 @@ export default function App() {
   );
 
   const handleLocateMeButton = async () => {
+    // Navigasyon aktifken "Konum" düğmesine basılırsa kalkış noktasını değiştirip rotayı sıfırlama — canlı GPS'i aç/yenile ve haritayı ortala!
+    if (isNavigatingRef.current) {
+      setAutoFollow(true);
+      if (!isRealGpsRef.current) {
+        toggleRealGpsTracking();
+        return;
+      }
+      setGpsFixState(gpsFirstFixRef.current ? 'locked' : 'connecting');
+      startGpsWatchWithOptions(true);
+      showToast('ok', 'Harita canlı GPS konumunuza kilitlendi ve sinyal yenilendi.');
+      return;
+    }
+
     showToast('info', 'GPS konumunuz aranıyor...');
     const res = await detectUserLocationSmart();
     if (res.ok && res.location) {
@@ -2346,6 +2510,7 @@ export default function App() {
     setDroppedPin(null);
     setNavSourceMode('standard');
     setTripPlannedEstimate(null);
+    gpsOdometerKmRef.current = 0;
     setGpsOdometerKm(0);
     setGpsAccruedFuelCost(0);
     setGpsAccruedTollCost(0);
@@ -2358,6 +2523,8 @@ export default function App() {
     idleSecondsRef.current = 0;
     wasStoppedRef.current = false;
     prevGpsAltRef.current = null;
+    prevOdoFixRef.current = null;
+    lastGpsFixAtRef.current = 0;
     maxSpeedKmhRef.current = 0;
     tripStartMsRef.current = Date.now();
     setGpsDrivenTrail(
@@ -2390,12 +2557,14 @@ export default function App() {
       (typeof window === 'undefined' || window.isSecureContext)
     ) {
       setIsRealGpsTracking(true);
+      setGpsFixState('connecting');
       isRealGpsRef.current = true;
       gpsFirstFixRef.current = false;
       prevGpsFixRef.current = null;
+      prevOdoFixRef.current = null;
       showToast(
         'ok',
-        `Serbest Navigasyon (${activeVehicle.nickname || activeVehicle.model}) başladı — rota olmadan canlı km & yakıt maliyeti izleniyor.`
+        `Serbest Navigasyon (${activeVehicle.nickname || activeVehicle.model}) başladı — canlı GPS bağlanıyor...`
       );
       startGpsWatchWithOptions(true);
 
@@ -2410,6 +2579,7 @@ export default function App() {
           });
       }
     } else {
+      setGpsFixState('idle');
       showToast(
         'info',
         `Serbest Navigasyon (${activeVehicle.nickname || activeVehicle.model}) açıldı — canlı GPS için HTTPS üzerinden konum izni gerekir.`
@@ -2446,6 +2616,7 @@ export default function App() {
       fromPoint: { ...fromPoint },
       toPoint: { ...toPoint }
     });
+    gpsOdometerKmRef.current = 0;
     setGpsOdometerKm(0);
     setGpsAccruedFuelCost(0);
     setGpsAccruedTollCost(0);
@@ -2458,6 +2629,8 @@ export default function App() {
     idleSecondsRef.current = 0;
     wasStoppedRef.current = false;
     prevGpsAltRef.current = null;
+    prevOdoFixRef.current = null;
+    lastGpsFixAtRef.current = 0;
     maxSpeedKmhRef.current = 0;
     tripStartMsRef.current = Date.now();
     gpsCrossedTollIdsRef.current = new Set();
@@ -4446,6 +4619,8 @@ export default function App() {
           currentKm={currentKm}
           totalDistanceKm={itinerary.totalDistanceKm}
           isRealGpsTracking={isRealGpsTracking}
+          gpsFixState={gpsFixState}
+          gpsAccuracyM={liveGpsPos?.accuracy ?? null}
           isSimulating={isSimulating}
           simSpeed={simSpeed}
           voiceEnabled={voiceEnabled}

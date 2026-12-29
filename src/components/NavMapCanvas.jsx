@@ -77,6 +77,7 @@ export default function NavMapCanvas({
   const markersLayerRef = useRef(null);
   const droppedPinMarkerRef = useRef(null);
   const prevNavigatingRef = useRef(false);
+  const gpsCenteredOnceRef = useRef(false);
   const smoothHeadingRef = useRef(0);
 
   // Kalıcı canlı harita katmanları (her karede DOM yıkıp yeniden oluşturmaz — sıfır titreme!)
@@ -566,6 +567,7 @@ export default function NavMapCanvas({
   useEffect(() => {
     if (!leafletReady || !mapRef.current) return;
     if (isNavigating && !prevNavigatingRef.current) {
+      gpsCenteredOnceRef.current = false;
       const rawPos = telemetry?.position;
       const lat = isFreeDrive
         ? Number.isFinite(liveGpsPos?.lat)
@@ -585,8 +587,25 @@ export default function NavMapCanvas({
         mapRef.current.setView([lat, lng], isFreeDrive ? 16 : 14, { animate: true });
       }
     }
+    if (!isNavigating) {
+      gpsCenteredOnceRef.current = false;
+    }
     prevNavigatingRef.current = isNavigating;
   }, [leafletReady, isNavigating, isFreeDrive, fromPoint.lat, fromPoint.lng]);
+
+  // Gerçek GPS İlk Uydu Kilidi Geldiğinde Haritayı Hemen Gerçek Konuma & Sokak Seviyesine (Zoom 16) Odakla!
+  useEffect(() => {
+    if (!isNavigating || !isRealGpsTracking) {
+      gpsCenteredOnceRef.current = false;
+      return;
+    }
+    if (!leafletReady || !mapRef.current || gpsCenteredOnceRef.current) return;
+    if (liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
+      gpsCenteredOnceRef.current = true;
+      const targetZoom = Math.max(16, mapRef.current.getZoom() || 16);
+      mapRef.current.setView([liveGpsPos.lat, liveGpsPos.lng], targetZoom, { animate: true });
+    }
+  }, [leafletReady, isNavigating, isRealGpsTracking, liveGpsPos?.lat, liveGpsPos?.lng]);
 
   // 60FPS PÜRÜZSÜZ ARAÇ KAYIŞ & TİTREŞİMSİZ KAMERA DÖNGÜSÜ (Hem 1 Hz gerçek GPS hem yüksek hız simülasyon için!)
   useEffect(() => {
@@ -816,7 +835,9 @@ export default function NavMapCanvas({
         const dLatM = (liveGpsPos.lat - targetLat) * 111320;
         const dLngM =
           (liveGpsPos.lng - targetLng) * 111320 * Math.max(0.2, Math.cos((targetLat * Math.PI) / 180));
-        if (Math.hypot(dLatM, dLngM) > 45) {
+        const snapDistM = Math.hypot(dLatM, dLngM);
+        // Yalnızca araç gerçekten hareket halindeyken (>=5 km/s) ve yola <=20m yakınsa rotaya yumuşak oturt; aksi halde birebir GPS noktasını göster!
+        if (snapDistM > 20 || (Number(liveGpsPos.speedKmh) || 0) < 5) {
           targetLat = liveGpsPos.lat;
           targetLng = liveGpsPos.lng;
         }
