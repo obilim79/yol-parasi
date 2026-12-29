@@ -2699,6 +2699,15 @@ export default function App() {
     );
   };
 
+  const handleUpdateVehicleById = (id, patch) => {
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, ...patch } : v))
+    );
+    if (patch?.vehicleType && ['truck', 'bus', 'van', 'moto'].includes(patch.vehicleType) && id === activeVehicle.id) {
+      setSelectedModeId('car_highway');
+    }
+  };
+
   const handleDeleteVehicle = (id) => {
     setVehicles((prev) => {
       const next = prev.filter((v) => v.id !== id);
@@ -3851,6 +3860,7 @@ export default function App() {
                 onSelectVehicle={handleSelectVehicle}
                 onAddVehicle={handleAddVehicle}
                 onUpdateActiveVehicle={handleUpdateActiveVehicle}
+                onUpdateVehicle={handleUpdateVehicleById}
                 onDeleteVehicle={handleDeleteVehicle}
                 onReloadTripRoute={(trip) => {
                   if (trip?.fromPoint && trip?.toPoint) {

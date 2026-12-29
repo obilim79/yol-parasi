@@ -22,7 +22,9 @@ import {
   Gauge,
   Mountain,
   RotateCcw,
-  Sliders
+  Sliders,
+  Pencil,
+  X
 } from 'lucide-react';
 import {
   VEHICLE_DATABASE,
@@ -47,6 +49,72 @@ import {
 import VehicleDrivvoPanel from './VehicleDrivvoPanel';
 
 const ALL_CATALOG = getAllVehicleCatalogEntries();
+
+function parseDecimalInput(raw, fallback) {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(',', '.');
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Number(num.toFixed(2));
+}
+
+async function fetchGoogleFuelConsumption({ query, category = 'car', fuel = 'benzin' }) {
+  const q = String(query || '').trim();
+  if (q.length < 2) {
+    return {
+      ok: false,
+      text: 'Önce en azından Marka ve Model yazın (örn. Ford Fiesta 1.4 TDCi).'
+    };
+  }
+  try {
+    const qs = new URLSearchParams({ q, category, fuel });
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 7000);
+    const res = await fetch(`/api/vehicle/lookup?${qs.toString()}`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.ok) {
+        return {
+          ok: true,
+          cityCons: data.cityCons,
+          highwayCons: data.highwayCons,
+          fuel: data.fuel || fuel,
+          category: data.category || category,
+          axleClass: data.axleClass,
+          tireCount: data.tireCount,
+          text: `${data.source}: Şehir içi ${data.cityCons} / Uzun yol ${data.highwayCons} ${
+            (data.fuel || fuel)?.includes('elektrik') ? 'kWh/100km' : 'L/100km'
+          }`,
+          googleUrl: data.googleSearchUrl
+        };
+      }
+    }
+  } catch {
+    // İstemci tarafı akıllı yedek tahmin
+  }
+
+  const lower = q.toLowerCase();
+  const isEv = category === 'ev' || fuel === 'elektrik_dc' || /ev|elektrik|tesla|togg|byd/i.test(lower);
+  const isMoto = category === 'moto' || /cc|pcx|nmax|scooter|moto/i.test(lower);
+  const isTruck = category === 'truck' || /tır|tir|kamyon|actros|axor|f-max|scania|man tgx/i.test(lower);
+  const isBus = category === 'bus' || /otobüs|otobus|travego|tourismo|neoplan/i.test(lower);
+  const isDiesel = !isEv && (fuel === 'motorin' || /tdci|tdi|dci|cdti|crdi|dizel|multijet|hdi|bluehdi/i.test(lower));
+  const isLpg = !isEv && (fuel === 'lpg' || /lpg/i.test(lower));
+  const cVal = isEv ? 15.8 : isTruck ? 34.0 : isBus ? 28.5 : isMoto ? 2.8 : isDiesel ? 5.4 : isLpg ? 9.4 : 7.4;
+  const hVal = isEv ? 18.4 : isTruck ? 27.5 : isBus ? 22.0 : isMoto ? 2.4 : isDiesel ? 4.0 : isLpg ? 6.4 : 5.2;
+  const resolvedFuel = isEv ? 'elektrik_dc' : isDiesel || isTruck || isBus ? 'motorin' : isLpg ? 'lpg' : fuel;
+  return {
+    ok: true,
+    cityCons: cVal,
+    highwayCons: hVal,
+    fuel: resolvedFuel,
+    category,
+    text: `Yakıt tahmini dolduruldu: Şehir içi ${cVal} / Uzun yol ${hVal} ${isEv ? 'kWh/100km' : 'L/100km'}`,
+    googleUrl: `https://www.google.com/search?q=${encodeURIComponent(`${q} yakıt tüketimi lt 100 km`)}`
+  };
+}
 
 function getBrandsForCategory(catId) {
   const all = Object.keys(VEHICLE_DATABASE);
@@ -75,6 +143,7 @@ export default function GaragePanel({
   onSelectVehicle,
   onAddVehicle,
   onUpdateActiveVehicle,
+  onUpdateVehicle,
   onDeleteVehicle,
   onReloadTripRoute
 }) {
@@ -103,6 +172,10 @@ export default function GaragePanel({
   const [customTireSize, setCustomTireSize] = useState('205/55 R16');
   const [customTireCount, setCustomTireCount] = useState(4);
   const [customCargoTons, setCustomCargoTons] = useState(0);
+  const [customCityCons, setCustomCityCons] = useState('5.1');
+  const [customHwyCons, setCustomHwyCons] = useState('3.6');
+  const [catLookupBusy, setCatLookupBusy] = useState(false);
+  const [catLookupInfo, setCatLookupInfo] = useState(null);
 
   // Manuel Araç Ekleme + Google/Web Yakıt Tüketimi Arama State
   const [manBrand, setManBrand] = useState('');
@@ -117,6 +190,24 @@ export default function GaragePanel({
   const [manTireCount, setManTireCount] = useState(4);
   const [manLookupBusy, setManLookupBusy] = useState(false);
   const [manLookupInfo, setManLookupInfo] = useState(null);
+
+  // Kayıtlı Araç Düzenleme State (Garajdaki herhangi bir aracın tüketimi ve bilgileri düzenlenebilir!)
+  const [editingVehicleId, setEditingVehicleId] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editLookupBusy, setEditLookupBusy] = useState(false);
+  const [editLookupInfo, setEditLookupInfo] = useState(null);
+
+  // Aktif Araç Hızlı Yakıt Tüketimi Düzenleyici State
+  const [quickCityCons, setQuickCityCons] = useState(String(activeVehicle.cityCons ?? ''));
+  const [quickHwyCons, setQuickHwyCons] = useState(String(activeVehicle.highwayCons ?? ''));
+  const [quickLookupBusy, setQuickLookupBusy] = useState(false);
+  const [quickLookupInfo, setQuickLookupInfo] = useState(null);
+
+  useEffect(() => {
+    setQuickCityCons(String(activeVehicle.cityCons ?? ''));
+    setQuickHwyCons(String(activeVehicle.highwayCons ?? ''));
+    setQuickLookupInfo(null);
+  }, [activeVehicle.id, activeVehicle.cityCons, activeVehicle.highwayCons]);
 
   const [notice, setNotice] = useState('');
 
@@ -143,6 +234,9 @@ export default function GaragePanel({
     setCustomTireSize(eng.tireSize || tirePreset?.size || '205/55 R16');
     setCustomTireCount(eng.tireCount ?? tirePreset?.count ?? (vType === 'moto' ? 2 : 4));
     setCustomCargoTons(eng.defaultPayloadTons ?? 0);
+    setCustomCityCons(String(eng.city ?? 6.5));
+    setCustomHwyCons(String(eng.highway ?? 4.8));
+    setCatLookupInfo(null);
   };
 
   const handleCategoryChange = (nextCat) => {
@@ -170,12 +264,34 @@ export default function GaragePanel({
     setNotice(`Seçildi: ${hit.brand} ${hit.model} (${hit.engine.name})`);
   };
 
+  const handleLookupCatalogFuel = async () => {
+    const eng =
+      VEHICLE_DATABASE[brand]?.[model]?.[yearGroup]?.find((x) => x.id === engineId) ||
+      VEHICLE_DATABASE[brand]?.[model]?.[yearGroup]?.[0];
+    const q = `${brand} ${model} ${yearGroup} ${eng?.name || ''}`.trim();
+    setCatLookupBusy(true);
+    setCatLookupInfo(null);
+    const res = await fetchGoogleFuelConsumption({
+      query: q,
+      category: eng?.vehicleType || catFilter,
+      fuel: eng?.fuel || 'benzin'
+    });
+    if (res.ok) {
+      setCustomCityCons(String(res.cityCons));
+      setCustomHwyCons(String(res.highwayCons));
+    }
+    setCatLookupInfo(res);
+    setCatLookupBusy(false);
+  };
+
   const handleSaveCatalogVehicle = (e) => {
     e.preventDefault();
     const base = createVehicleFromCatalog(brand, model, yearGroup, engineId, nickname);
     const tirePreset = TIRE_CATALOG.find((t) => t.size === customTireSize);
     const finalVeh = normalizeVehicleRecord({
       ...base,
+      cityCons: parseDecimalInput(customCityCons, base.cityCons),
+      highwayCons: parseDecimalInput(customHwyCons, base.highwayCons),
       axleClass: Number(customAxle) || base.axleClass,
       tireSize: customTireSize || base.tireSize,
       tireCount: Number(customTireCount) || base.tireCount,
@@ -192,60 +308,22 @@ export default function GaragePanel({
   // GOOGLE / WEB'DEN MANUEL ARAÇ YAKIT TÜKETİMİ ÇEKME
   const handleLookupManualFuel = async () => {
     const q = `${manBrand} ${manModel} ${manYear} ${manEngine}`.trim();
-    if (q.length < 2) {
-      setManLookupInfo({ ok: false, text: 'Önce en azından Marka ve Model yazın (örn. Ford Fiesta 1.4 TDCi).' });
-      return;
-    }
     setManLookupBusy(true);
     setManLookupInfo(null);
-    try {
-      const qs = new URLSearchParams({ q, category: manCategory, fuel: manFuel });
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 7000);
-      const res = await fetch(`/api/vehicle/lookup?${qs.toString()}`, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.ok) {
-          setManCityCons(String(data.cityCons));
-          setManHwyCons(String(data.highwayCons));
-          if (data.fuel) setManFuel(data.fuel);
-          if (data.category) setManCategory(data.category);
-          if (data.axleClass) setManAxle(data.axleClass);
-          if (data.tireCount) setManTireCount(data.tireCount);
-          setManLookupInfo({
-            ok: true,
-            text: `${data.source}: Şehir içi ${data.cityCons} / Uzun yol ${data.highwayCons} ${
-              data.fuel?.includes('elektrik') ? 'kWh/100km' : 'L/100km'
-            }`,
-            googleUrl: data.googleSearchUrl
-          });
-          setManLookupBusy(false);
-          return;
-        }
-      }
-    } catch {
-      // İstemci tarafı akıllı yedek tahmin
-    }
-
-    // Sunucuya ulaşılamazsa yerel akıllı motor hacmi/kategori hesabı
-    const lower = q.toLowerCase();
-    const isEv = manCategory === 'ev' || manFuel === 'elektrik_dc' || /ev|elektrik|tesla|togg|byd/i.test(lower);
-    const isMoto = manCategory === 'moto' || /cc|pcx|nmax|scooter|moto/i.test(lower);
-    const isDiesel = !isEv && (manFuel === 'motorin' || /tdci|tdi|dci|cdti|crdi|dizel|multijet/i.test(lower));
-    const isLpg = !isEv && (manFuel === 'lpg' || /lpg/i.test(lower));
-    const cVal = isEv ? 15.8 : isMoto ? 2.8 : isDiesel ? 5.4 : isLpg ? 9.4 : 7.4;
-    const hVal = isEv ? 18.4 : isMoto ? 2.4 : isDiesel ? 4.0 : isLpg ? 6.4 : 5.2;
-    setManCityCons(String(cVal));
-    setManHwyCons(String(hVal));
-    if (isEv) setManFuel('elektrik_dc');
-    else if (isDiesel) setManFuel('motorin');
-    else if (isLpg) setManFuel('lpg');
-    setManLookupInfo({
-      ok: true,
-      text: `Yakıt tahmini dolduruldu: Şehir içi ${cVal} / Uzun yol ${hVal} ${isEv ? 'kWh/100km' : 'L/100km'}`,
-      googleUrl: `https://www.google.com/search?q=${encodeURIComponent(`${q} yakıt tüketimi lt 100 km`)}`
+    const res = await fetchGoogleFuelConsumption({
+      query: q,
+      category: manCategory,
+      fuel: manFuel
     });
+    if (res.ok) {
+      setManCityCons(String(res.cityCons));
+      setManHwyCons(String(res.highwayCons));
+      if (res.fuel) setManFuel(res.fuel);
+      if (res.category) setManCategory(res.category);
+      if (res.axleClass) setManAxle(res.axleClass);
+      if (res.tireCount) setManTireCount(res.tireCount);
+    }
+    setManLookupInfo(res);
     setManLookupBusy(false);
   };
 
@@ -267,8 +345,8 @@ export default function GaragePanel({
       engineName: manEngine.trim() || `${manFuel.toUpperCase()} Manuel`,
       vehicleType: vType,
       fuel: manFuel,
-      cityCons: Math.max(1, Number(manCityCons) || 7.0),
-      highwayCons: Math.max(1, Number(manHwyCons) || 5.2),
+      cityCons: parseDecimalInput(manCityCons, 7.0),
+      highwayCons: parseDecimalInput(manHwyCons, 5.2),
       axleClass: Number(manAxle) || (vType === 'moto' ? 6 : 1),
       maxPayloadTons: vType === 'truck' ? 26 : vType === 'bus' ? 5 : vType === 'van' ? 2 : vType === 'moto' ? 0.2 : 1,
       cargoTons: 0,
@@ -285,6 +363,149 @@ export default function GaragePanel({
     setManEngine('');
     setShowAddForm(false);
     setNotice(`Manuel araç "${finalVeh.nickname}" garajınıza kaydedildi.`);
+  };
+
+  // KAYITLI ARAÇ DÜZENLEME İŞLEMLERİ
+  const commitVehicleUpdate = (vehId, patch) => {
+    if (onUpdateVehicle) {
+      onUpdateVehicle(vehId, patch);
+    } else if (vehId === activeVehicle.id && onUpdateActiveVehicle) {
+      onUpdateActiveVehicle(patch);
+    }
+  };
+
+  const handleStartEditVehicle = (v) => {
+    if (editingVehicleId === v.id) {
+      setEditingVehicleId(null);
+      setEditForm(null);
+      setEditLookupInfo(null);
+      return;
+    }
+    setEditingVehicleId(v.id);
+    setEditLookupInfo(null);
+    setShowAddForm(false);
+    setEditForm({
+      nickname: v.nickname || '',
+      brand: v.brand || '',
+      model: v.model || '',
+      yearGroup: v.yearGroup || '',
+      engineName: v.engineName || '',
+      vehicleType: v.vehicleType || 'car',
+      fuel: v.fuel || 'benzin',
+      cityCons: String(v.cityCons ?? 6.5),
+      highwayCons: String(v.highwayCons ?? 4.8),
+      axleClass: Number(v.axleClass) || 1,
+      tireCount: Number(v.tireCount) || 4,
+      tireSize: v.tireSize || '205/55 R16'
+    });
+  };
+
+  const handleLookupEditVehicleFuel = async () => {
+    if (!editForm) return;
+    const q = `${editForm.brand} ${editForm.model} ${editForm.yearGroup} ${editForm.engineName}`.trim() || editForm.nickname;
+    setEditLookupBusy(true);
+    setEditLookupInfo(null);
+    const res = await fetchGoogleFuelConsumption({
+      query: q,
+      category: editForm.vehicleType,
+      fuel: editForm.fuel
+    });
+    if (res.ok) {
+      setEditForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              cityCons: String(res.cityCons),
+              highwayCons: String(res.highwayCons),
+              fuel: res.fuel || prev.fuel
+            }
+          : prev
+      );
+    }
+    setEditLookupInfo(res);
+    setEditLookupBusy(false);
+  };
+
+  const handleSaveVehicleEdit = (e) => {
+    e.preventDefault();
+    if (!editingVehicleId || !editForm) return;
+    const targetVeh = vehicles.find((x) => x.id === editingVehicleId);
+    const nextCity = parseDecimalInput(editForm.cityCons, targetVeh?.cityCons || 6.5);
+    const nextHwy = parseDecimalInput(editForm.highwayCons, targetVeh?.highwayCons || 4.8);
+    const consChanged =
+      !targetVeh ||
+      Math.abs(nextCity - Number(targetVeh.cityCons || 0)) > 0.001 ||
+      Math.abs(nextHwy - Number(targetVeh.highwayCons || 0)) > 0.001;
+    const vType = editForm.vehicleType || targetVeh?.vehicleType || 'car';
+    const nextNick =
+      editForm.nickname.trim() ||
+      `${editForm.brand.trim() || 'Araç'} ${editForm.model.trim() || ''}`.trim();
+
+    const patch = {
+      nickname: nextNick,
+      brand: editForm.brand.trim() || targetVeh?.brand || 'Özel Araç',
+      model: editForm.model.trim() || targetVeh?.model || 'Model',
+      yearGroup: editForm.yearGroup.trim() || targetVeh?.yearGroup || '2020',
+      engineName: editForm.engineName.trim() || targetVeh?.engineName || 'Özel Motor',
+      vehicleType: vType,
+      fuel: editForm.fuel || 'benzin',
+      cityCons: nextCity,
+      highwayCons: nextHwy,
+      axleClass: Number(editForm.axleClass) || (vType === 'moto' ? 6 : 1),
+      tireCount: Number(editForm.tireCount) || (vType === 'moto' ? 2 : 4),
+      tireSize: editForm.tireSize.trim() || targetVeh?.tireSize || '205/55 R16'
+    };
+    if (consChanged) {
+      patch.useRealFuelInNav = false;
+    }
+
+    commitVehicleUpdate(editingVehicleId, patch);
+    setEditingVehicleId(null);
+    setEditForm(null);
+    setEditLookupInfo(null);
+    const unit = patch.fuel.includes('elektrik') ? 'kWh' : 'L';
+    setNotice(
+      `"${patch.nickname}" güncellendi — Ş.İçi ${nextCity} / Ş.Dışı ${nextHwy} ${unit}/100km (rota ve navigasyonda aktif).`
+    );
+  };
+
+  // AKTİF ARAÇ HIZLI TÜKETİM KAYDET & GOOGLE'DAN ÇEK
+  const handleQuickSaveActiveCons = () => {
+    const nextCity = parseDecimalInput(quickCityCons, activeVehicle.cityCons || 6.5);
+    const nextHwy = parseDecimalInput(quickHwyCons, activeVehicle.highwayCons || 4.8);
+    onUpdateActiveVehicle({
+      cityCons: nextCity,
+      highwayCons: nextHwy,
+      useRealFuelInNav: false
+    });
+    const unit = activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L';
+    setNotice(
+      `"${activeVehicle.nickname}" tüketimi güncellendi: Ş.İçi ${nextCity} / Uzun Yol ${nextHwy} ${unit}/100km.`
+    );
+  };
+
+  const handleQuickGoogleLookupActive = async () => {
+    const q = `${activeVehicle.brand || ''} ${activeVehicle.model || ''} ${activeVehicle.yearGroup || ''} ${
+      activeVehicle.engineName || ''
+    }`.trim() || activeVehicle.nickname;
+    setQuickLookupBusy(true);
+    setQuickLookupInfo(null);
+    const res = await fetchGoogleFuelConsumption({
+      query: q,
+      category: activeVehicle.vehicleType || 'car',
+      fuel: activeVehicle.fuel || 'benzin'
+    });
+    if (res.ok) {
+      setQuickCityCons(String(res.cityCons));
+      setQuickHwyCons(String(res.highwayCons));
+      onUpdateActiveVehicle({
+        cityCons: res.cityCons,
+        highwayCons: res.highwayCons,
+        useRealFuelInNav: false
+      });
+    }
+    setQuickLookupInfo(res);
+    setQuickLookupBusy(false);
   };
 
   const activeOwnership = useMemo(
@@ -881,6 +1102,75 @@ export default function GaragePanel({
                     </div>
                   </div>
 
+                  {/* KATALOG ARACINDA DA DÜZENLENEBİLİR YAKIT TÜKETİMİ + GOOGLE'DAN ÇEK */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold opacity-75">
+                        Yakıt Tüketimi ({catFilter === 'ev' ? 'kWh' : 'L'}/100km — Düzenlenebilir)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleLookupCatalogFuel}
+                        disabled={catLookupBusy}
+                        className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white text-[10px] font-black flex items-center gap-1 transition"
+                      >
+                        {catLookupBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Globe className="w-3 h-3" />
+                        )}
+                        Google&apos;dan Al
+                      </button>
+                    </div>
+                    {catLookupInfo && (
+                      <div
+                        className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2 ${
+                          catLookupInfo.ok
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                        }`}
+                      >
+                        <span>{catLookupInfo.text}</span>
+                        {catLookupInfo.googleUrl && (
+                          <a
+                            href={catLookupInfo.googleUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="shrink-0 underline flex items-center gap-0.5 text-sky-400"
+                          >
+                            Google <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] opacity-65 block mb-0.5">
+                          Şehir İçi ({catFilter === 'ev' ? 'kWh' : 'L'}/100km)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={customCityCons}
+                          onChange={(e) => setCustomCityCons(e.target.value)}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] opacity-65 block mb-0.5">
+                          Uzun Yol ({catFilter === 'ev' ? 'kWh' : 'L'}/100km)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={customHwyCons}
+                          onChange={(e) => setCustomHwyCons(e.target.value)}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
@@ -1015,8 +1305,8 @@ export default function GaragePanel({
                         Şehir İçi ({manFuel.includes('elektrik') ? 'kWh' : 'L'}/100km)
                       </label>
                       <input
-                        type="number"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
                         value={manCityCons}
                         onChange={(e) => setManCityCons(e.target.value)}
                         className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
@@ -1027,8 +1317,8 @@ export default function GaragePanel({
                         Uzun Yol ({manFuel.includes('elektrik') ? 'kWh' : 'L'}/100km)
                       </label>
                       <input
-                        type="number"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
                         value={manHwyCons}
                         onChange={(e) => setManHwyCons(e.target.value)}
                         className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black border ${inputCls}`}
@@ -1047,81 +1337,360 @@ export default function GaragePanel({
             </div>
           )}
 
-          {/* KAYITLI ARAÇLAR LİSTESİ (HER BİRİNİN AYRI ESKİME & UYARI ROZETİYLE) */}
+          {/* KAYITLI ARAÇLAR LİSTESİ (HER BİRİNİN AYRI DÜZENLEME, ESKİME & UYARI ROZETİYLE) */}
           <div className="space-y-2">
             {vehicles.map((v) => {
               const isAct = v.id === activeVehicle.id;
+              const isEditingThis = editingVehicleId === v.id && editForm;
               const stats = computeVehicleDrivvoAnalytics(v);
               return (
-                <div
-                  key={v.id}
-                  onClick={() => onSelectVehicle(v.id)}
-                  className={`p-3 rounded-2xl border cursor-pointer transition flex items-start gap-2.5 ${
-                    isAct
-                      ? 'bg-emerald-500/10 border-emerald-500/60'
-                      : darkMode
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
-                  }`}
-                >
+                <div key={v.id} className="space-y-1.5">
                   <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      darkMode ? 'bg-slate-950' : 'bg-slate-100'
+                    onClick={() => onSelectVehicle(v.id)}
+                    className={`p-3 rounded-2xl border cursor-pointer transition flex items-start gap-2.5 ${
+                      isAct
+                        ? 'bg-emerald-500/10 border-emerald-500/60'
+                        : darkMode
+                        ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                        : 'bg-white border-slate-200 hover:border-slate-300'
                     }`}
                   >
-                    {getVehicleIcon(v.vehicleType)}
-                  </div>
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        darkMode ? 'bg-slate-950' : 'bg-slate-100'
+                      }`}
+                    >
+                      {getVehicleIcon(v.vehicleType)}
+                    </div>
 
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-black truncate">{v.nickname}</span>
-                      {isAct && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                    </div>
-                    <div className="text-[10px] opacity-70 truncate mt-0.5">
-                      {v.engineName} · {v.axleClass}. Sınıf · {v.tireCount} Lastik
-                    </div>
-                    <div className="flex flex-wrap gap-1 mt-1.5 text-[10px] font-bold">
-                      <span className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-200">
-                        {v.cityCons}/{v.highwayCons} {v.fuel.includes('elektrik') ? 'kWh' : 'L'}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
-                        Lastik %{stats.tireAging.effectiveWearPct}
-                      </span>
-                      {stats.urgentReminderCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 flex items-center gap-0.5">
-                          <Bell className="w-2.5 h-2.5" /> {stats.urgentReminderCount}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-black truncate">{v.nickname}</span>
+                        {isAct && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                      </div>
+                      <div className="text-[10px] opacity-70 truncate mt-0.5">
+                        {v.engineName} · {v.axleClass}. Sınıf · {v.tireCount} Lastik
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-1.5 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartEditVehicle(v);
+                          }}
+                          title="Yakıt tüketimini ve araç bilgilerini düzenle"
+                          className="px-1.5 py-0.5 rounded bg-slate-800/80 hover:bg-emerald-600/30 border border-slate-700/70 hover:border-emerald-400/60 text-slate-200 flex items-center gap-1 transition"
+                        >
+                          <span>
+                            {v.cityCons}/{v.highwayCons} {v.fuel.includes('elektrik') ? 'kWh' : 'L'}
+                          </span>
+                          <Pencil className="w-2.5 h-2.5 text-emerald-400" />
+                        </button>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                          Lastik %{stats.tireAging.effectiveWearPct}
                         </span>
+                        {stats.urgentReminderCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 flex items-center gap-0.5">
+                            <Bell className="w-2.5 h-2.5" /> {stats.urgentReminderCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid={`edit-vehicle-btn-${v.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartEditVehicle(v);
+                          }}
+                          title="Aracı ve yakıt tüketimini düzenle"
+                          className={`p-1.5 rounded-lg transition ${
+                            isEditingThis
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-emerald-500/15 hover:bg-emerald-600 text-emerald-400 hover:text-white'
+                          }`}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectVehicle(v.id);
+                            setGarageMode('drivvo');
+                          }}
+                          title="Bu aracın masraf, lastik & takvimini aç"
+                          className="p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-600 text-sky-400 hover:text-white transition"
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {vehicles.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (editingVehicleId === v.id) {
+                              setEditingVehicleId(null);
+                              setEditForm(null);
+                            }
+                            onDeleteVehicle(v.id);
+                          }}
+                          title="Garajdan Sil"
+                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white transition self-end"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectVehicle(v.id);
-                        setGarageMode('drivvo');
-                      }}
-                      title="Bu aracın masraf, lastik & takvimini aç"
-                      className="p-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-600 text-sky-400 hover:text-white transition"
+                  {/* KAYITLI ARAÇ DÜZENLEME FORMU (TÜKETİM + GOOGLE ARAMA + TÜM BİLGİLER) */}
+                  {isEditingThis && (
+                    <form
+                      data-testid="vehicle-edit-form"
+                      onSubmit={handleSaveVehicleEdit}
+                      onClick={(e) => e.stopPropagation()}
+                      className={`p-3 rounded-2xl border space-y-2.5 ${
+                        darkMode
+                          ? 'bg-slate-950/95 border-emerald-500/45 shadow-lg'
+                          : 'bg-slate-50 border-emerald-400 shadow'
+                      }`}
                     >
-                      <Wrench className="w-3.5 h-3.5" />
-                    </button>
-                    {vehicles.length > 1 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-400 flex items-center gap-1.5">
+                          <Pencil className="w-3.5 h-3.5" /> Aracı &amp; Yakıt Tüketimini Düzenle
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingVehicleId(null);
+                            setEditForm(null);
+                            setEditLookupInfo(null);
+                          }}
+                          className="p-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300"
+                          title="Kapat"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        data-testid="edit-vehicle-nickname"
+                        value={editForm.nickname}
+                        onChange={(e) => setEditForm((p) => ({ ...p, nickname: e.target.value }))}
+                        maxLength={40}
+                        placeholder="Araç adı / Takma ad"
+                        className={`w-full px-2.5 py-2 rounded-xl text-xs font-bold border outline-none ${inputCls}`}
+                      />
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          value={editForm.brand}
+                          onChange={(e) => setEditForm((p) => ({ ...p, brand: e.target.value }))}
+                          placeholder="Marka"
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                        />
+                        <input
+                          type="text"
+                          value={editForm.model}
+                          onChange={(e) => setEditForm((p) => ({ ...p, model: e.target.value }))}
+                          placeholder="Model"
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="text"
+                          value={editForm.yearGroup}
+                          onChange={(e) => setEditForm((p) => ({ ...p, yearGroup: e.target.value }))}
+                          placeholder="Yıl"
+                          className={`px-2 py-1.5 rounded-xl text-xs font-bold border outline-none ${inputCls}`}
+                        />
+                        <input
+                          type="text"
+                          value={editForm.engineName}
+                          onChange={(e) => setEditForm((p) => ({ ...p, engineName: e.target.value }))}
+                          placeholder="Motor (örn. 1.4 TDCi)"
+                          className={`col-span-2 px-2.5 py-1.5 rounded-xl text-xs font-semibold border outline-none ${inputCls}`}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          value={editForm.vehicleType}
+                          onChange={(e) => {
+                            const c = e.target.value;
+                            setEditForm((p) => ({
+                              ...p,
+                              vehicleType: c,
+                              fuel: c === 'ev' ? 'elektrik_dc' : p.fuel
+                            }));
+                          }}
+                          className={`px-2 py-1.5 rounded-xl text-xs font-bold border ${inputCls}`}
+                        >
+                          <option value="car">Otomobil / SUV</option>
+                          <option value="ev">Elektrikli (EV)</option>
+                          <option value="van">Kamyonet / Panelvan</option>
+                          <option value="moto">Motosiklet / Scooter</option>
+                          <option value="truck">Kamyon / TIR</option>
+                          <option value="bus">Otobüs / Midibüs</option>
+                        </select>
+
+                        <select
+                          value={editForm.fuel}
+                          onChange={(e) => setEditForm((p) => ({ ...p, fuel: e.target.value }))}
+                          className={`px-2 py-1.5 rounded-xl text-xs font-bold border ${inputCls}`}
+                        >
+                          <option value="benzin">Benzin</option>
+                          <option value="motorin">Motorin (Dizel)</option>
+                          <option value="lpg">LPG</option>
+                          <option value="elektrik_dc">Elektrik (kWh)</option>
+                        </select>
+                      </div>
+
+                      {/* GOOGLE / WEB'DEN YAKIT TÜKETİMİNİ GÜNCELLE */}
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteVehicle(v.id);
-                        }}
-                        title="Garajdan Sil"
-                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 text-rose-400 hover:text-white transition"
+                        data-testid="edit-google-lookup-btn"
+                        onClick={handleLookupEditVehicleFuel}
+                        disabled={editLookupBusy}
+                        className="w-full py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black flex items-center justify-center gap-1.5 transition"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {editLookupBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Globe className="w-3.5 h-3.5" />
+                        )}
+                        {editLookupBusy
+                          ? 'Web / Google taranıyor...'
+                          : "Google / Web'den Yakıt Tüketimini Al"}
                       </button>
-                    )}
-                  </div>
+
+                      {editLookupInfo && (
+                        <div
+                          className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2 ${
+                            editLookupInfo.ok
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                          }`}
+                        >
+                          <span>{editLookupInfo.text}</span>
+                          {editLookupInfo.googleUrl && (
+                            <a
+                              href={editLookupInfo.googleUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="shrink-0 underline flex items-center gap-0.5 text-sky-400"
+                            >
+                              Google <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+
+                      {/* DÜZENLENEBİLİR ŞEHİR İÇİ & UZUN YOL TÜKETİM ALANLARI */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-[10px] font-bold text-emerald-400 block mb-0.5">
+                            Şehir İçi ({editForm.fuel?.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="edit-city-cons-input"
+                            value={editForm.cityCons}
+                            onChange={(e) => setEditForm((p) => ({ ...p, cityCons: e.target.value }))}
+                            className={`w-full px-2.5 py-2 rounded-xl text-xs font-black tabular-nums border outline-none focus:border-emerald-400 ${inputCls}`}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-bold text-sky-400 block mb-0.5">
+                            Uzun Yol ({editForm.fuel?.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="edit-hwy-cons-input"
+                            value={editForm.highwayCons}
+                            onChange={(e) => setEditForm((p) => ({ ...p, highwayCons: e.target.value }))}
+                            className={`w-full px-2.5 py-2 rounded-xl text-xs font-black tabular-nums border outline-none focus:border-sky-400 ${inputCls}`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="text-[10px] opacity-65 block mb-0.5">KGM Aks</label>
+                          <select
+                            value={editForm.axleClass}
+                            onChange={(e) => setEditForm((p) => ({ ...p, axleClass: Number(e.target.value) }))}
+                            className={`w-full px-1.5 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                          >
+                            <option value={1}>1. Sınıf</option>
+                            <option value={2}>2. Sınıf</option>
+                            <option value={3}>3. Sınıf</option>
+                            <option value={4}>4. Sınıf</option>
+                            <option value={5}>5. Sınıf</option>
+                            <option value={6}>6. Sınıf</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10px] opacity-65 block mb-0.5">Lastik</label>
+                          <select
+                            value={editForm.tireCount}
+                            onChange={(e) => setEditForm((p) => ({ ...p, tireCount: Number(e.target.value) }))}
+                            className={`w-full px-1.5 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                          >
+                            {[2, 4, 6, 8, 10, 12].map((n) => (
+                              <option key={n} value={n}>{n} Adet</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10px] opacity-65 block mb-0.5">Ebat</label>
+                          <input
+                            type="text"
+                            value={editForm.tireSize}
+                            onChange={(e) => setEditForm((p) => ({ ...p, tireSize: e.target.value }))}
+                            placeholder="205/55 R16"
+                            className={`w-full px-2 py-1.5 rounded-xl text-[11px] font-bold border outline-none ${inputCls}`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingVehicleId(null);
+                            setEditForm(null);
+                            setEditLookupInfo(null);
+                          }}
+                          className={`py-2 rounded-xl text-xs font-bold border ${
+                            darkMode
+                              ? 'bg-slate-900 border-slate-700 text-slate-300'
+                              : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          İptal
+                        </button>
+                        <button
+                          type="submit"
+                          data-testid="save-vehicle-edit-btn"
+                          className="col-span-2 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5"
+                        >
+                          <Save className="w-3.5 h-3.5" /> Değişiklikleri Kaydet
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               );
             })}
@@ -1189,10 +1758,10 @@ export default function GaragePanel({
             </div>
           </div>
 
-          {/* GERÇEK YAKIT TÜKETİMİ ↔ NAVİGASYON BAĞLANTISI */}
+          {/* GERÇEK YAKIT TÜKETİMİ ↔ NAVİGASYON BAĞLANTISI + HIZLI TÜKETİM DÜZENLEYİCİ */}
           <div
             data-testid="real-fuel-nav-card"
-            className={`p-3 rounded-2xl border space-y-2 ${
+            className={`p-3 rounded-2xl border space-y-2.5 ${
               effectiveNavVehicle._realFuelApplied
                 ? 'bg-emerald-500/10 border-emerald-500/45'
                 : darkMode
@@ -1210,7 +1779,7 @@ export default function GaragePanel({
                     ? `Defter ölçümü: ${effectiveNavVehicle._measuredLPer100} ${
                         activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L'
                       }/100km · Aktif rota tüketimi: Ş.İçi ${effectiveNavVehicle.cityCons} / Ş.Dışı ${effectiveNavVehicle.highwayCons}`
-                    : `Aktif katalog tüketimi: Ş.İçi ${activeVehicle.cityCons} / Ş.Dışı ${activeVehicle.highwayCons} (Yakıt fişi veya sürüş kaydı ekledikçe gerçek ortalama çıkar)`}
+                    : `Aktif araç tüketimi: Ş.İçi ${activeVehicle.cityCons} / Ş.Dışı ${activeVehicle.highwayCons} (Yakıt fişi veya sürüş kaydı ekledikçe gerçek ortalama çıkar)`}
                 </div>
               </div>
               <button
@@ -1226,6 +1795,84 @@ export default function GaragePanel({
               >
                 {effectiveNavVehicle._realFuelApplied ? 'Navigasyonda Aktif ✓' : 'Navigasyona Uygula'}
               </button>
+            </div>
+
+            {/* Aktif Araç Şehir İçi / Uzun Yol Hızlı Tüketim Düzenleme & Google'dan Çek */}
+            <div
+              data-testid="quick-cons-editor"
+              className={`pt-2 border-t space-y-1.5 ${darkMode ? 'border-slate-800/90' : 'border-slate-200'}`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="font-bold opacity-80 truncate">
+                  {activeVehicle.nickname} — Tüketimi Düzenle ({activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                </span>
+                <button
+                  type="button"
+                  data-testid="quick-google-cons-btn"
+                  onClick={handleQuickGoogleLookupActive}
+                  disabled={quickLookupBusy}
+                  className="px-2 py-0.5 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white font-black flex items-center gap-1 shrink-0 transition"
+                >
+                  {quickLookupBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Globe className="w-3 h-3" />}
+                  Google&apos;dan Al
+                </button>
+              </div>
+
+              {quickLookupInfo && (
+                <div
+                  className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2 ${
+                    quickLookupInfo.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  }`}
+                >
+                  <span>{quickLookupInfo.text}</span>
+                  {quickLookupInfo.googleUrl && (
+                    <a
+                      href={quickLookupInfo.googleUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="shrink-0 underline flex items-center gap-0.5 text-sky-400"
+                    >
+                      Google <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-5 gap-1.5 items-end">
+                <div className="col-span-2">
+                  <label className="text-[9px] opacity-65 block mb-0.5">Şehir İçi</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="quick-city-cons"
+                    value={quickCityCons}
+                    onChange={(e) => setQuickCityCons(e.target.value)}
+                    className={`w-full px-2 py-1.5 rounded-xl text-xs font-black tabular-nums border outline-none ${inputCls}`}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-[9px] opacity-65 block mb-0.5">Uzun Yol</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="quick-hwy-cons"
+                    value={quickHwyCons}
+                    onChange={(e) => setQuickHwyCons(e.target.value)}
+                    className={`w-full px-2 py-1.5 rounded-xl text-xs font-black tabular-nums border outline-none ${inputCls}`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-testid="quick-save-cons-btn"
+                  onClick={handleQuickSaveActiveCons}
+                  className="py-1.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center justify-center gap-1 transition h-[34px]"
+                  title="Tüketim değerlerini kaydet"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
 

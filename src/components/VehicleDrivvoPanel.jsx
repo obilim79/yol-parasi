@@ -53,6 +53,24 @@ export default function VehicleDrivvoPanel({
   const [remDate, setRemDate] = useState('');
   const [remKm, setRemKm] = useState('');
 
+  // Düzenlenebilir tüketim taslağı (iOS/Android virgüle ve silmeye uyumlu)
+  const [cityDraft, setCityDraft] = useState(String(vehicle.cityCons ?? ''));
+  const [hwyDraft, setHwyDraft] = useState(String(vehicle.highwayCons ?? ''));
+  React.useEffect(() => {
+    setCityDraft(String(vehicle.cityCons ?? ''));
+    setHwyDraft(String(vehicle.highwayCons ?? ''));
+  }, [vehicle.id, vehicle.cityCons, vehicle.highwayCons]);
+
+  const commitDrivvoCons = () => {
+    const c = parseFloat(String(cityDraft).trim().replace(',', '.'));
+    const h = parseFloat(String(hwyDraft).trim().replace(',', '.'));
+    const nextCity = Number.isFinite(c) && c > 0 ? Number(c.toFixed(2)) : Number(vehicle.cityCons) || 6.5;
+    const nextHwy = Number.isFinite(h) && h > 0 ? Number(h.toFixed(2)) : Number(vehicle.highwayCons) || 4.8;
+    setCityDraft(String(nextCity));
+    setHwyDraft(String(nextHwy));
+    onUpdateVehicle({ cityCons: nextCity, highwayCons: nextHwy, useRealFuelInNav: false });
+  };
+
   const analytics = useMemo(() => computeVehicleDrivvoAnalytics(vehicle), [vehicle]);
   const { tireAging } = analytics;
 
@@ -261,6 +279,55 @@ export default function VehicleDrivvoPanel({
               >
                 {vehicle.useRealFuelInNav && analytics.realLPer100 ? 'Aktif ✓' : 'Uygula'}
               </button>
+            </div>
+
+            {/* Düzenlenebilir Araç Yakıt Tüketimi (Şehir İçi / Uzun Yol) */}
+            <div
+              data-testid="drivvo-fuel-cons-editor"
+              className={`p-2.5 rounded-xl border space-y-1.5 ${
+                darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-black text-emerald-400 flex items-center gap-1">
+                  <Fuel className="w-3 h-3" /> Araç Tüketim Değerleri ({vehicle.fuel?.includes('elektrik') ? 'kWh' : 'L'}/100km)
+                </span>
+                <span className="opacity-65">Düzenlenebilir</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5 items-end">
+                <div className="col-span-2">
+                  <label className="text-[9px] opacity-65 block mb-0.5">Şehir İçi</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="drivvo-city-cons-input"
+                    value={cityDraft}
+                    onChange={(e) => setCityDraft(e.target.value)}
+                    onBlur={commitDrivvoCons}
+                    className={`w-full px-2 py-1 rounded-lg text-xs font-black tabular-nums border outline-none ${inputCls}`}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-[9px] opacity-65 block mb-0.5">Uzun Yol</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    data-testid="drivvo-hwy-cons-input"
+                    value={hwyDraft}
+                    onChange={(e) => setHwyDraft(e.target.value)}
+                    onBlur={commitDrivvoCons}
+                    className={`w-full px-2 py-1 rounded-lg text-xs font-black tabular-nums border outline-none ${inputCls}`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-testid="drivvo-save-cons-btn"
+                  onClick={commitDrivvoCons}
+                  className="py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black h-[28px] transition"
+                >
+                  Kaydet
+                </button>
+              </div>
             </div>
           </div>
 
