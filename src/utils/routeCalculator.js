@@ -257,8 +257,24 @@ export function calculateMultimodalRoute({
   const cargoExtraCity = Number((safeCargoTons * extraPerTon * 1.12).toFixed(2));
   const cargoExtraHighway = Number((safeCargoTons * extraPerTon).toFixed(2));
 
+  // Araç 100 km/s hızda yüksek devirle (örn. 3.000 d/d) dönüyorsa otoyol tüketimi gerçekçi olarak artar
+  const customRpm100 = Number(vehicle?.physicsConfig?.rpmAt100Kmh);
+  const isDieselVeh = vehicle.fuel === 'motorin';
+  const isEvVeh = vehicle.fuel === 'elektrik_ac' || vehicle.fuel === 'elektrik_dc' || vehicle.vehicleType === 'ev';
+  const isHeavyVeh = vehicle.vehicleType === 'truck' || vehicle.vehicleType === 'bus';
+  let hwyRpmFactor = 1.0;
+  if (!isEvVeh && !isHeavyVeh && Number.isFinite(customRpm100) && customRpm100 >= 1200) {
+    const neutralRpm = isDieselVeh ? 2150 : 2450;
+    const diff = customRpm100 - neutralRpm;
+    if (diff > 150) {
+      hwyRpmFactor = Math.min(1.22, 1 + (diff / 1000) * 0.14);
+    } else if (diff < -150) {
+      hwyRpmFactor = Math.max(0.92, 1 + (diff / 1000) * 0.08);
+    }
+  }
+
   const effCityCons = Number((vehicle.cityCons * trafficMult + cargoExtraCity).toFixed(2));
-  const effHwyCons = Number((vehicle.highwayCons + cargoExtraHighway).toFixed(2));
+  const effHwyCons = Number((vehicle.highwayCons * hwyRpmFactor + cargoExtraHighway).toFixed(2));
 
   const fuelType = vehicle.fuel || 'benzin';
   const isElectric = fuelType === 'elektrik_ac' || fuelType === 'elektrik_dc';

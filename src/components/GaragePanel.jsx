@@ -44,7 +44,9 @@ import {
   SHIFT_STYLES,
   inferDefaultPhysicsConfig,
   getGearSpeedBands,
-  computeLivePhysicsConsumption
+  computeLivePhysicsConsumption,
+  lookupModelDrivetrainSpec,
+  buildSpeedGearRpmFuelTable
 } from '../utils/vehiclePhysicsEngine';
 import VehicleDrivvoPanel from './VehicleDrivvoPanel';
 
@@ -67,6 +69,7 @@ async function fetchGoogleFuelConsumption({ query, category = 'car', fuel = 'ben
       text: 'Önce en azından Marka ve Model yazın (örn. Ford Fiesta 1.4 TDCi).'
     };
   }
+  const localSpec = lookupModelDrivetrainSpec({ query: q, vehicleType: category, fuel });
   try {
     const qs = new URLSearchParams({ q, category, fuel });
     const ctrl = new AbortController();
@@ -76,43 +79,53 @@ async function fetchGoogleFuelConsumption({ query, category = 'car', fuel = 'ben
     if (res.ok) {
       const data = await res.json();
       if (data?.ok) {
+        const rpm100 = data.rpmAt100Kmh || localSpec.rpmAt100Kmh;
+        const trans = data.transmission || localSpec.transmission;
+        const unit = (data.fuel || fuel)?.includes('elektrik') ? 'kWh/100km' : 'L/100km';
         return {
           ok: true,
           cityCons: data.cityCons,
           highwayCons: data.highwayCons,
+          realWorldCityCons: data.realWorldCityCons ?? data.cityCons,
+          realWorldHighwayCons: data.realWorldHighwayCons ?? data.highwayCons,
+          factoryCityCons: data.factoryCityCons ?? localSpec.factoryCityCons,
+          factoryHighwayCons: data.factoryHighwayCons ?? localSpec.factoryHighwayCons,
+          transmission: trans,
+          rpmAt100Kmh: rpm100,
+          rpmAt120Kmh: data.rpmAt120Kmh || Math.round(rpm100 * 1.2),
+          drivetrainNote: data.drivetrainNote || localSpec.drivetrainNote,
           fuel: data.fuel || fuel,
           category: data.category || category,
           axleClass: data.axleClass,
           tireCount: data.tireCount,
-          text: `${data.source}: Şehir içi ${data.cityCons} / Uzun yol ${data.highwayCons} ${
-            (data.fuel || fuel)?.includes('elektrik') ? 'kWh/100km' : 'L/100km'
-          }`,
-          googleUrl: data.googleSearchUrl
+          text: `${data.source}: Gerçek Ş.İçi ${data.cityCons} / U.Yol ${data.highwayCons} ${unit} · 100 km/s ≈ ${rpm100.toLocaleString('tr-TR')} d/d`,
+          googleUrl: data.googleSearchUrl,
+          googleRpmUrl: data.googleRpmSearchUrl || localSpec.googleRpmSearchUrl
         };
       }
     }
   } catch {
-    // İstemci tarafı akıllı yedek tahmin
+    // İstemci tarafı gerçek test + vites/RPM veritabanı yedeği (Vercel statik dağıtım için!)
   }
 
-  const lower = q.toLowerCase();
-  const isEv = category === 'ev' || fuel === 'elektrik_dc' || /ev|elektrik|tesla|togg|byd/i.test(lower);
-  const isMoto = category === 'moto' || /cc|pcx|nmax|scooter|moto/i.test(lower);
-  const isTruck = category === 'truck' || /tır|tir|kamyon|actros|axor|f-max|scania|man tgx/i.test(lower);
-  const isBus = category === 'bus' || /otobüs|otobus|travego|tourismo|neoplan/i.test(lower);
-  const isDiesel = !isEv && (fuel === 'motorin' || /tdci|tdi|dci|cdti|crdi|dizel|multijet|hdi|bluehdi/i.test(lower));
-  const isLpg = !isEv && (fuel === 'lpg' || /lpg/i.test(lower));
-  const cVal = isEv ? 15.8 : isTruck ? 34.0 : isBus ? 28.5 : isMoto ? 2.8 : isDiesel ? 5.4 : isLpg ? 9.4 : 7.4;
-  const hVal = isEv ? 18.4 : isTruck ? 27.5 : isBus ? 22.0 : isMoto ? 2.4 : isDiesel ? 4.0 : isLpg ? 6.4 : 5.2;
-  const resolvedFuel = isEv ? 'elektrik_dc' : isDiesel || isTruck || isBus ? 'motorin' : isLpg ? 'lpg' : fuel;
+  const unit = localSpec.fuel?.includes('elektrik') ? 'kWh/100km' : 'L/100km';
   return {
     ok: true,
-    cityCons: cVal,
-    highwayCons: hVal,
-    fuel: resolvedFuel,
+    cityCons: localSpec.realWorldCityCons,
+    highwayCons: localSpec.realWorldHighwayCons,
+    realWorldCityCons: localSpec.realWorldCityCons,
+    realWorldHighwayCons: localSpec.realWorldHighwayCons,
+    factoryCityCons: localSpec.factoryCityCons,
+    factoryHighwayCons: localSpec.factoryHighwayCons,
+    transmission: localSpec.transmission,
+    rpmAt100Kmh: localSpec.rpmAt100Kmh,
+    rpmAt120Kmh: localSpec.rpmAt120Kmh,
+    drivetrainNote: localSpec.drivetrainNote,
+    fuel: localSpec.fuel,
     category,
-    text: `Yakıt tahmini dolduruldu: Şehir içi ${cVal} / Uzun yol ${hVal} ${isEv ? 'kWh/100km' : 'L/100km'}`,
-    googleUrl: `https://www.google.com/search?q=${encodeURIComponent(`${q} yakıt tüketimi lt 100 km`)}`
+    text: `${localSpec.source}: Gerçek Ş.İçi ${localSpec.realWorldCityCons} / U.Yol ${localSpec.realWorldHighwayCons} ${unit} · 100 km/s ≈ ${localSpec.rpmAt100Kmh.toLocaleString('tr-TR')} d/d`,
+    googleUrl: `https://www.google.com/search?q=${encodeURIComponent(`${q} gerçek yakıt tüketimi kullanıcı yorumları`)}`,
+    googleRpmUrl: localSpec.googleRpmSearchUrl
   };
 }
 
@@ -381,6 +394,7 @@ export default function GaragePanel({
       setEditLookupInfo(null);
       return;
     }
+    const phys = inferDefaultPhysicsConfig(v);
     setEditingVehicleId(v.id);
     setEditLookupInfo(null);
     setShowAddForm(false);
@@ -394,6 +408,8 @@ export default function GaragePanel({
       fuel: v.fuel || 'benzin',
       cityCons: String(v.cityCons ?? 6.5),
       highwayCons: String(v.highwayCons ?? 4.8),
+      transmission: phys.transmission || 'manual_5',
+      rpmAt100Kmh: String(phys.rpmAt100Kmh || 2400),
       axleClass: Number(v.axleClass) || 1,
       tireCount: Number(v.tireCount) || 4,
       tireSize: v.tireSize || '205/55 R16'
@@ -417,7 +433,9 @@ export default function GaragePanel({
               ...prev,
               cityCons: String(res.cityCons),
               highwayCons: String(res.highwayCons),
-              fuel: res.fuel || prev.fuel
+              fuel: res.fuel || prev.fuel,
+              transmission: res.transmission || prev.transmission,
+              rpmAt100Kmh: res.rpmAt100Kmh ? String(res.rpmAt100Kmh) : prev.rpmAt100Kmh
             }
           : prev
       );
@@ -430,8 +448,12 @@ export default function GaragePanel({
     e.preventDefault();
     if (!editingVehicleId || !editForm) return;
     const targetVeh = vehicles.find((x) => x.id === editingVehicleId);
+    const existingPhys = inferDefaultPhysicsConfig(targetVeh || {});
     const nextCity = parseDecimalInput(editForm.cityCons, targetVeh?.cityCons || 6.5);
     const nextHwy = parseDecimalInput(editForm.highwayCons, targetVeh?.highwayCons || 4.8);
+    const parsedRpm100 = Math.round(
+      Math.max(1000, Math.min(9500, parseDecimalInput(editForm.rpmAt100Kmh, existingPhys.rpmAt100Kmh || 2400)))
+    );
     const consChanged =
       !targetVeh ||
       Math.abs(nextCity - Number(targetVeh.cityCons || 0)) > 0.001 ||
@@ -453,7 +475,12 @@ export default function GaragePanel({
       highwayCons: nextHwy,
       axleClass: Number(editForm.axleClass) || (vType === 'moto' ? 6 : 1),
       tireCount: Number(editForm.tireCount) || (vType === 'moto' ? 2 : 4),
-      tireSize: editForm.tireSize.trim() || targetVeh?.tireSize || '205/55 R16'
+      tireSize: editForm.tireSize.trim() || targetVeh?.tireSize || '205/55 R16',
+      physicsConfig: {
+        ...existingPhys,
+        transmission: editForm.transmission || existingPhys.transmission,
+        rpmAt100Kmh: parsedRpm100
+      }
     };
     if (consChanged) {
       patch.useRealFuelInNav = false;
@@ -464,8 +491,9 @@ export default function GaragePanel({
     setEditForm(null);
     setEditLookupInfo(null);
     const unit = patch.fuel.includes('elektrik') ? 'kWh' : 'L';
+    const tLabel = TRANSMISSION_PROFILES[patch.physicsConfig.transmission]?.shortLabel || '5M';
     setNotice(
-      `"${patch.nickname}" güncellendi — Ş.İçi ${nextCity} / Ş.Dışı ${nextHwy} ${unit}/100km (rota ve navigasyonda aktif).`
+      `"${patch.nickname}" güncellendi — Ş.İçi ${nextCity} / U.Yol ${nextHwy} ${unit} · ${tLabel} · 100 km/s = ${parsedRpm100.toLocaleString('tr-TR')} d/d.`
     );
   };
 
@@ -498,10 +526,16 @@ export default function GaragePanel({
     if (res.ok) {
       setQuickCityCons(String(res.cityCons));
       setQuickHwyCons(String(res.highwayCons));
+      const existingPhys = inferDefaultPhysicsConfig(activeVehicle);
       onUpdateActiveVehicle({
         cityCons: res.cityCons,
         highwayCons: res.highwayCons,
-        useRealFuelInNav: false
+        useRealFuelInNav: false,
+        physicsConfig: {
+          ...existingPhys,
+          transmission: res.transmission || existingPhys.transmission,
+          rpmAt100Kmh: res.rpmAt100Kmh || existingPhys.rpmAt100Kmh
+        }
       });
     }
     setQuickLookupInfo(res);
@@ -528,6 +562,30 @@ export default function GaragePanel({
     () => getGearSpeedBands(effectiveNavVehicle),
     [effectiveNavVehicle]
   );
+  const activeSpeedRpmTable = useMemo(
+    () => buildSpeedGearRpmFuelTable(effectiveNavVehicle, calculationResult?.unitPrice || 80),
+    [effectiveNavVehicle, calculationResult?.unitPrice]
+  );
+  const editPreviewSpeedTable = useMemo(() => {
+    if (!editForm) return [];
+    const targetVeh = vehicles.find((x) => x.id === editingVehicleId) || activeVehicle;
+    const basePhys = inferDefaultPhysicsConfig(targetVeh);
+    const draftVeh = {
+      ...targetVeh,
+      vehicleType: editForm.vehicleType || targetVeh.vehicleType,
+      fuel: editForm.fuel || targetVeh.fuel,
+      cityCons: parseDecimalInput(editForm.cityCons, targetVeh.cityCons || 6.5),
+      highwayCons: parseDecimalInput(editForm.highwayCons, targetVeh.highwayCons || 4.8),
+      physicsConfig: {
+        ...basePhys,
+        transmission: editForm.transmission || basePhys.transmission,
+        rpmAt100Kmh: Math.round(
+          Math.max(1000, Math.min(9500, parseDecimalInput(editForm.rpmAt100Kmh, basePhys.rpmAt100Kmh || 2400)))
+        )
+      }
+    };
+    return buildSpeedGearRpmFuelTable(draftVeh, calculationResult?.unitPrice || 80);
+  }, [editForm, editingVehicleId, vehicles, activeVehicle, calculationResult?.unitPrice]);
   const physicsPreviewScenarios = useMemo(() => {
     const unit = activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L';
     const mk = (label, opts) => {
@@ -1555,7 +1613,7 @@ export default function GaragePanel({
                         </select>
                       </div>
 
-                      {/* GOOGLE / WEB'DEN YAKIT TÜKETİMİNİ GÜNCELLE */}
+                      {/* GOOGLE / WEB'DEN VİTES, RPM & GERÇEK KULLANIM TÜKETİMİNİ AL */}
                       <button
                         type="button"
                         data-testid="edit-google-lookup-btn"
@@ -1569,33 +1627,77 @@ export default function GaragePanel({
                           <Globe className="w-3.5 h-3.5" />
                         )}
                         {editLookupBusy
-                          ? 'Web / Google taranıyor...'
-                          : "Google / Web'den Yakıt Tüketimini Al"}
+                          ? 'Google / Web taranıyor...'
+                          : "Google / Web'den Vites, RPM & Gerçek Tüketimi Al"}
                       </button>
 
                       {editLookupInfo && (
                         <div
-                          className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2 ${
+                          data-testid="edit-google-lookup-result"
+                          className={`p-2.5 rounded-xl border text-[10px] space-y-1.5 ${
                             editLookupInfo.ok
-                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
                               : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                           }`}
                         >
-                          <span>{editLookupInfo.text}</span>
-                          {editLookupInfo.googleUrl && (
-                            <a
-                              href={editLookupInfo.googleUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="shrink-0 underline flex items-center gap-0.5 text-sky-400"
-                            >
-                              Google <ExternalLink className="w-3 h-3" />
-                            </a>
+                          <div className="font-bold leading-snug">{editLookupInfo.text}</div>
+                          {editLookupInfo.drivetrainNote && (
+                            <div className="text-[9.5px] opacity-85 leading-snug text-slate-200">
+                              {editLookupInfo.drivetrainNote}
+                            </div>
+                          )}
+                          {editLookupInfo.ok && (
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                              <div className="flex flex-wrap gap-1">
+                                {editLookupInfo.realWorldCityCons && (
+                                  <button
+                                    type="button"
+                                    data-testid="apply-realworld-cons-btn"
+                                    onClick={() =>
+                                      setEditForm((p) => ({
+                                        ...p,
+                                        cityCons: String(editLookupInfo.realWorldCityCons),
+                                        highwayCons: String(editLookupInfo.realWorldHighwayCons)
+                                      }))
+                                    }
+                                    className="px-2 py-0.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600 border border-emerald-400/50 text-white text-[9.5px] font-black transition"
+                                  >
+                                    Gerçek Test ({editLookupInfo.realWorldCityCons}/{editLookupInfo.realWorldHighwayCons})
+                                  </button>
+                                )}
+                                {editLookupInfo.factoryCityCons && (
+                                  <button
+                                    type="button"
+                                    data-testid="apply-factory-cons-btn"
+                                    onClick={() =>
+                                      setEditForm((p) => ({
+                                        ...p,
+                                        cityCons: String(editLookupInfo.factoryCityCons),
+                                        highwayCons: String(editLookupInfo.factoryHighwayCons)
+                                      }))
+                                    }
+                                    className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-[9.5px] font-bold transition"
+                                  >
+                                    Fabrika ({editLookupInfo.factoryCityCons}/{editLookupInfo.factoryHighwayCons})
+                                  </button>
+                                )}
+                              </div>
+                              {(editLookupInfo.googleRpmUrl || editLookupInfo.googleUrl) && (
+                                <a
+                                  href={editLookupInfo.googleRpmUrl || editLookupInfo.googleUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="shrink-0 underline flex items-center gap-0.5 text-sky-400 font-black"
+                                >
+                                  Google&apos;da RPM &amp; Test <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
                           )}
                         </div>
                       )}
 
-                      {/* DÜZENLENEBİLİR ŞEHİR İÇİ & UZUN YOL TÜKETİM ALANLARI */}
+                      {/* DÜZENLENEBİLİR ŞEHİR İÇİ & UZUN YOL TÜKETİM ALANLARI (GERÇEK KULLANIM DEĞERİNİZİ YAZIN) */}
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="text-[10px] font-bold text-emerald-400 block mb-0.5">
@@ -1623,6 +1725,118 @@ export default function GaragePanel({
                             className={`w-full px-2.5 py-2 rounded-xl text-xs font-black tabular-nums border outline-none focus:border-sky-400 ${inputCls}`}
                           />
                         </div>
+                      </div>
+
+                      {/* VİTES, 100 KM/S MOTOR DEVRİ (RPM) & KAÇ VİTES / KAÇ DEVİRDE KAÇ YAKAR TABLOSU */}
+                      <div
+                        data-testid="edit-rpm-section"
+                        className={`p-2.5 rounded-xl border space-y-2 ${
+                          darkMode ? 'bg-slate-900/90 border-violet-500/35' : 'bg-white border-violet-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-black text-violet-400 flex items-center gap-1">
+                            <Gauge className="w-3.5 h-3.5" /> Vites &amp; 100 km/s Devir (RPM) Kalibrasyonu
+                          </span>
+                          <span className="text-[9.5px] font-bold opacity-75 tabular-nums">
+                            100 km/s = {Math.round(parseDecimalInput(editForm.rpmAt100Kmh, 2400)).toLocaleString('tr-TR')} d/d
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label className="text-[9.5px] opacity-70 block mb-0.5">Şanzıman / Vites</label>
+                            <select
+                              data-testid="edit-transmission-select"
+                              value={editForm.transmission || 'manual_5'}
+                              onChange={(e) => setEditForm((p) => ({ ...p, transmission: e.target.value }))}
+                              className={`w-full px-2 py-1.5 rounded-xl text-[11px] font-bold border ${inputCls}`}
+                            >
+                              {Object.values(TRANSMISSION_PROFILES).map((tp) => (
+                                <option key={tp.id} value={tp.id}>
+                                  {tp.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[9.5px] opacity-70 block mb-0.5">100 km/s&apos;de Devir (d/d)</label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              data-testid="edit-rpm100-input"
+                              value={editForm.rpmAt100Kmh ?? ''}
+                              onChange={(e) => setEditForm((p) => ({ ...p, rpmAt100Kmh: e.target.value }))}
+                              placeholder="örn. 2250 veya 3000"
+                              className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black tabular-nums border outline-none focus:border-violet-400 ${inputCls}`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Hızlı 100 km/s Devir Kıyaslama Düğmeleri (2.000 vs 2.500 vs 3.000 d/d) */}
+                        <div className="flex items-center gap-1 text-[9.5px]">
+                          <span className="opacity-65 shrink-0">Hızlı Test:</span>
+                          {[1900, 2250, 2600, 3000].map((presetRpm) => (
+                            <button
+                              key={presetRpm}
+                              type="button"
+                              data-testid={`edit-rpm-preset-${presetRpm}`}
+                              onClick={() => setEditForm((p) => ({ ...p, rpmAt100Kmh: String(presetRpm) }))}
+                              className={`px-1.5 py-0.5 rounded-lg border font-black tabular-nums transition ${
+                                Math.round(parseDecimalInput(editForm.rpmAt100Kmh, 0)) === presetRpm
+                                  ? 'bg-violet-600 border-violet-400 text-white'
+                                  : darkMode
+                                  ? 'bg-slate-950 border-slate-700 text-slate-300 hover:border-violet-400'
+                                  : 'bg-slate-100 border-slate-300 text-slate-700'
+                              }`}
+                            >
+                              {presetRpm.toLocaleString('tr-TR')}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* CANLI: KAÇ KM/S · KAÇ VİTES · KAÇ DEVİR · KAÇ L/100KM YAKAR? */}
+                        {editPreviewSpeedTable.length > 0 && (
+                          <div data-testid="edit-rpm-fuel-table" className="space-y-1 pt-0.5">
+                            <div className="text-[9.5px] font-bold opacity-75">
+                              Canlı Hız → Vites → Devir → Yakıt Tablosu (Navigasyona Entegre)
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+                              {editPreviewSpeedTable.map((row) => (
+                                <div
+                                  key={row.speedKmh}
+                                  data-testid={`edit-rpm-row-${row.speedKmh}`}
+                                  className={`px-1.5 py-1 rounded-lg border text-center ${
+                                    row.speedKmh === 100
+                                      ? 'bg-violet-500/15 border-violet-400/60'
+                                      : darkMode
+                                      ? 'bg-slate-950/90 border-slate-800'
+                                      : 'bg-slate-50 border-slate-200'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between font-black">
+                                    <span>{row.speedKmh} km/s</span>
+                                    <span className="text-violet-300">{row.gearLabel}</span>
+                                  </div>
+                                  <div
+                                    className={`text-[9px] font-bold tabular-nums ${
+                                      row.rpmZone === 'redline'
+                                        ? 'text-rose-400'
+                                        : row.rpmZone === 'high'
+                                        ? 'text-amber-400'
+                                        : 'text-emerald-400'
+                                    }`}
+                                  >
+                                    {row.rpm.toLocaleString('tr-TR')} d/d
+                                  </div>
+                                  <div className="text-[10.5px] font-black text-amber-300 tabular-nums">
+                                    {row.unitsPer100} {row.unit}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-3 gap-1.5">
@@ -1891,31 +2105,53 @@ export default function GaragePanel({
               <span className="text-xs font-black flex items-center gap-1.5 text-violet-400">
                 <Gauge className="w-4 h-4" /> Vites, Devir (RPM) &amp; Sürüş Fiziği
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 tabular-nums">
                 {TRANSMISSION_PROFILES[activePhysicsCfg.transmission]?.shortLabel || '6M'} ·{' '}
-                {SHIFT_STYLES[activePhysicsCfg.shiftStyle]?.label || 'Normal'}
+                {(activePhysicsCfg.rpmAt100Kmh || 2400).toLocaleString('tr-TR')} d/d
               </span>
             </button>
 
             {showPhysicsPanel && (
               <div className="space-y-2.5 pt-1">
                 <div className="grid grid-cols-1 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold opacity-65 block mb-0.5 flex items-center gap-1">
-                      <Sliders className="w-3 h-3" /> Şanzıman / Vites Tipi
-                    </label>
-                    <select
-                      data-testid="physics-transmission-select"
-                      value={activePhysicsCfg.transmission}
-                      onChange={(e) => handleUpdatePhysics({ transmission: e.target.value })}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none ${inputCls}`}
-                    >
-                      {Object.values(TRANSMISSION_PROFILES).map((tp) => (
-                        <option key={tp.id} value={tp.id}>
-                          {tp.label}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5 flex items-center gap-1">
+                        <Sliders className="w-3 h-3" /> Şanzıman / Vites Tipi
+                      </label>
+                      <select
+                        data-testid="physics-transmission-select"
+                        value={activePhysicsCfg.transmission}
+                        onChange={(e) => handleUpdatePhysics({ transmission: e.target.value })}
+                        className={`w-full px-2 py-1.5 rounded-xl text-[11px] font-bold border outline-none ${inputCls}`}
+                      >
+                        {Object.values(TRANSMISSION_PROFILES).map((tp) => (
+                          <option key={tp.id} value={tp.id}>
+                            {tp.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-65 block mb-0.5">
+                        100 km/s Devir (d/d)
+                      </label>
+                      <input
+                        type="number"
+                        min="1000"
+                        max="9500"
+                        step="50"
+                        data-testid="physics-rpm100-input"
+                        value={activePhysicsCfg.rpmAt100Kmh || 2400}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v >= 1000 && v <= 9500) {
+                            handleUpdatePhysics({ rpmAt100Kmh: Math.round(v) });
+                          }
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-black tabular-nums border outline-none ${inputCls}`}
+                      />
+                    </div>
                   </div>
 
                   {/* Vites Değiştirme Devri / Karakteri */}
@@ -1988,10 +2224,51 @@ export default function GaragePanel({
                   </div>
                 </div>
 
+                {/* Hız -> Vites -> Devir (RPM) -> Yakıt (L/100km & ₺/km) Matrisi */}
+                <div data-testid="active-rpm-fuel-table" className="space-y-1">
+                  <div className="text-[10px] font-black opacity-75">
+                    Kaç Hız · Kaç Vites · Kaç Devir → Kaç Yakar?
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 text-[9.5px]">
+                    {activeSpeedRpmTable.map((row) => (
+                      <div
+                        key={row.speedKmh}
+                        className={`px-2 py-1.5 rounded-xl border text-center ${
+                          row.speedKmh === 100
+                            ? 'bg-violet-500/15 border-violet-400/55'
+                            : darkMode
+                            ? 'bg-slate-900/90 border-slate-800'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-black">
+                          <span>{row.speedKmh} km/s</span>
+                          <span className="text-violet-300">{row.gearLabel}</span>
+                        </div>
+                        <div
+                          className={`text-[9px] font-bold tabular-nums mt-0.5 ${
+                            row.rpmZone === 'redline'
+                              ? 'text-rose-400'
+                              : row.rpmZone === 'high'
+                              ? 'text-amber-400'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {row.rpm.toLocaleString('tr-TR')} d/d
+                        </div>
+                        <div className="text-[10.5px] font-black text-amber-400 tabular-nums">
+                          {row.unitsPer100} {row.unit}/100
+                        </div>
+                        <div className="text-[8.5px] opacity-65 tabular-nums">{row.costPerKm} ₺/km</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
                 {/* Vites Hız Aralıkları & Devir Bandı Tablosu */}
                 <div className="space-y-1">
                   <div className="text-[10px] font-black opacity-75">
-                    Vites Hız Aralıkları &amp; İdeal Devir Bandı
+                    Vites Hız Aralıkları, Devir Bandı &amp; Tahmini Tüketim
                   </div>
                   <div className="grid grid-cols-2 gap-1 text-[10px]">
                     {gearSpeedBands.map((b) => (
@@ -2007,7 +2284,10 @@ export default function GaragePanel({
                             {b.minKmh}–{b.maxKmh} km/s
                           </span>
                         </div>
-                        <div className="text-[9px] opacity-65 truncate mt-0.5">{b.rpmRange} · {b.note}</div>
+                        <div className="flex items-center justify-between text-[9px] opacity-75 mt-0.5 gap-1">
+                          <span className="truncate">{b.rpmRange}</span>
+                          {b.estCons && <span className="font-black text-amber-400 shrink-0">{b.estCons}</span>}
+                        </div>
                       </div>
                     ))}
                   </div>

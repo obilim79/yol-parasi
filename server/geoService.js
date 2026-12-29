@@ -3,6 +3,8 @@
 // VE OSRM ADIM ADIM TÜRKÇE YOL TARİFİ SERVİSİ
 // ============================================================================
 
+import { lookupModelDrivetrainSpec } from '../src/utils/vehiclePhysicsEngine.js';
+
 const USER_AGENT = 'YolParasiApp/1.0 (https://github.com/obilim79/yol-parasi)';
 
 const GEO_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -834,10 +836,12 @@ export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint =
   const detectedFuel = isEv ? 'elektrik_dc' : isLpg ? 'lpg' : isDiesel ? 'motorin' : 'benzin';
   const detectedCategory = isTruck ? 'truck' : isBus ? 'bus' : isMoto ? 'moto' : isEv ? 'ev' : isVan ? 'van' : 'car';
 
-  // Canlı web sayfasından (auto-data.net) teknik yakıt tüketimi okumayı dene
+  // Canlı web sayfasından (auto-data.net) teknik yakıt tüketimi + şanzıman/vites okumayı dene
   let webCombined = null;
   let webCity = null;
   let webHighway = null;
+  let webTransmission = null;
+  let webGearboxLabel = '';
   let webSource = '';
 
   try {
@@ -877,6 +881,15 @@ export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint =
             m[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
           );
           for (const row of rows) {
+            if (/number of gears|gearbox|transmission/i.test(row) && !webTransmission) {
+              webGearboxLabel = row.replace(/number of gears and type of gearbox/i, '').trim();
+              if (/cvt/i.test(row)) webTransmission = 'cvt_hybrid';
+              else if (/\b4\b.*auto/i.test(row)) webTransmission = 'auto_4';
+              else if (/\b(7|8|9)\b/i.test(row) && /auto|dsg|dct|s-tronic|tiptronic/i.test(row)) webTransmission = 'auto_7_8';
+              else if (/\b6\b.*auto/i.test(row)) webTransmission = 'auto_6';
+              else if (/\b6\b.*manual/i.test(row)) webTransmission = 'manual_6';
+              else if (/\b5\b.*manual/i.test(row)) webTransmission = 'manual_5';
+            }
             const numMatch = row.match(/(\d{1,2}(?:\.\d{1,2})?)\s*(?:l\/100|kwh\/100)/i);
             if (!numMatch) continue;
             const val = Number(numMatch[1]);
@@ -886,7 +899,7 @@ export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint =
             else if (/combined|average|consumption/i.test(row) && !webCombined) webCombined = val;
           }
           if (webCity || webHighway || webCombined) {
-            webSource = 'Auto-Data.net Canlı Teknik Veri';
+            webSource = 'Auto-Data.net + Gerçek Test Kalibrasyonu';
           }
         }
       }
@@ -895,78 +908,58 @@ export async function lookupVehicleFuelWeb({ query, category = 'car', fuelHint =
     // akıllı motor hacmi / kategori referansına geç
   }
 
-  // Motor hacmi çıkarımı (örn. 1.0, 1.4, 1.6, 2.0, 125cc, 250cc)
-  const literMatch = lower.match(/\b([0-5][.,][0-9])\b/);
-  const ccMatch = lower.match(/\b(\d{2,4})\s*cc\b/);
-  const liters = literMatch ? Number(literMatch[1].replace(',', '.')) : null;
-  const cc = ccMatch ? Number(ccMatch[1]) : null;
+  const drivetrain = lookupModelDrivetrainSpec({
+    query: rawQ,
+    vehicleType: detectedCategory,
+    fuel: detectedFuel
+  });
 
-  let estCity;
-  let estHwy;
+  const resolvedTransmission = webTransmission || drivetrain.transmission;
+  const rpmAt100Kmh = drivetrain.rpmAt100Kmh;
+
+  // Fabrika verisi (Auto-Data veya motor hacmi) vs Gerçek Kullanım Ortalaması
+  let factoryCity = drivetrain.factoryCityCons;
+  let factoryHwy = drivetrain.factoryHighwayCons;
 
   if (webCity && webHighway) {
-    estCity = webCity;
-    estHwy = webHighway;
+    factoryCity = webCity;
+    factoryHwy = webHighway;
   } else if (webCombined) {
-    estCity = Number((isEv ? webCombined * 0.92 : webCombined * 1.2).toFixed(1));
-    estHwy = Number((isEv ? webCombined * 1.08 : webCombined * 0.84).toFixed(1));
-  } else if (isEv) {
-    estCity = isVan ? 21.5 : 15.4;
-    estHwy = isVan ? 25.5 : 18.2;
-  } else if (isTruck) {
-    estCity = 29.0;
-    estHwy = 23.0;
-  } else if (isBus) {
-    estCity = 30.0;
-    estHwy = 22.5;
-  } else if (isMoto) {
-    const engineCc = cc || (/\b50\b/.test(lower) ? 50 : /\b(110|125)\b/.test(lower) ? 125 : /\b(250|300|350)\b/.test(lower) ? 250 : /\b(500|650|700|750)\b/.test(lower) ? 650 : /\b(1000|1100|1250|1300)\b/.test(lower) ? 1100 : 150);
-    if (engineCc <= 125) {
-      estCity = 2.4;
-      estHwy = 2.1;
-    } else if (engineCc <= 350) {
-      estCity = 3.5;
-      estHwy = 3.0;
-    } else if (engineCc <= 750) {
-      estCity = 4.9;
-      estHwy = 4.1;
-    } else {
-      estCity = 6.2;
-      estHwy = 5.1;
-    }
-  } else if (isVan) {
-    const base = isDiesel ? (liters && liters >= 2.0 ? 8.2 : 6.1) : 9.0;
-    estCity = Number(base.toFixed(1));
-    estHwy = Number((base * 0.77).toFixed(1));
-  } else {
-    const disp = liters || 1.5;
-    if (isHybrid) {
-      estCity = Number((3.8 + disp * 0.45).toFixed(1));
-      estHwy = Number((4.2 + disp * 0.45).toFixed(1));
-    } else if (isDiesel) {
-      estCity = Number((3.9 + disp * 1.1).toFixed(1));
-      estHwy = Number((2.8 + disp * 0.78).toFixed(1));
-    } else if (isLpg) {
-      estCity = Number((6.4 + disp * 2.1).toFixed(1));
-      estHwy = Number((4.4 + disp * 1.35).toFixed(1));
-    } else {
-      estCity = Number((4.8 + disp * 1.85).toFixed(1));
-      estHwy = Number((3.4 + disp * 1.15).toFixed(1));
-    }
+    factoryCity = Number((isEv ? webCombined * 0.92 : webCombined * 1.2).toFixed(1));
+    factoryHwy = Number((isEv ? webCombined * 1.08 : webCombined * 0.84).toFixed(1));
   }
+
+  // Gerçek kullanım ortalaması: fabrika verisiyle yetinmez, vites/RPM yükü ve gerçek yol testini yansıtır!
+  const rpmGap = isEv ? 1.08 : rpmAt100Kmh >= 2800 ? 1.22 : rpmAt100Kmh >= 2200 ? 1.18 : 1.14;
+  const realCity = drivetrain.matched
+    ? drivetrain.realWorldCityCons
+    : Number((factoryCity * rpmGap).toFixed(1));
+  const realHwy = drivetrain.matched
+    ? drivetrain.realWorldHighwayCons
+    : Number((factoryHwy * (isEv ? 1.08 : rpmAt100Kmh >= 2800 ? 1.25 : 1.18)).toFixed(1));
 
   const result = {
     ok: true,
     query: rawQ,
     category: detectedCategory,
-    fuel: detectedFuel,
-    cityCons: Number(estCity.toFixed(1)),
-    highwayCons: Number(estHwy.toFixed(1)),
-    combinedCons: Number(((estCity * 0.45 + estHwy * 0.55)).toFixed(1)),
+    fuel: drivetrain.fuel || detectedFuel,
+    cityCons: Number(realCity.toFixed(1)),
+    highwayCons: Number(realHwy.toFixed(1)),
+    realWorldCityCons: Number(realCity.toFixed(1)),
+    realWorldHighwayCons: Number(realHwy.toFixed(1)),
+    factoryCityCons: Number(factoryCity.toFixed(1)),
+    factoryHighwayCons: Number(factoryHwy.toFixed(1)),
+    combinedCons: Number((realCity * 0.45 + realHwy * 0.55).toFixed(1)),
+    transmission: resolvedTransmission,
+    rpmAt100Kmh,
+    rpmAt120Kmh: Math.round(rpmAt100Kmh * 1.2),
+    webGearboxLabel,
+    drivetrainNote: drivetrain.drivetrainNote,
     axleClass: isTruck ? 5 : isBus ? 3 : isMoto ? 6 : isVan && /\b(transporter|transit|master|sprinter|crafter|boxer|ducato|jumper|daily)\b/i.test(lower) ? 2 : 1,
     tireCount: isTruck ? 12 : isBus ? 6 : isMoto ? 2 : 4,
-    source: webSource || 'Motor Hacmi & Kategori Referans Analizi',
-    googleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`${rawQ} yakıt tüketimi lt 100 km`)}`
+    source: webSource || drivetrain.source,
+    googleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`${rawQ} gerçek yakıt tüketimi kullanıcı yorumları`)}`,
+    googleRpmSearchUrl: drivetrain.googleRpmSearchUrl
   };
 
   return setCached(cacheKey, result);
