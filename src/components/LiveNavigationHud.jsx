@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Navigation,
   ShieldCheck,
@@ -21,8 +21,10 @@ import {
   X,
   Clock,
   Route,
-  Compass
+  Compass,
+  History
 } from 'lucide-react';
+import SpeedRpmCockpitGauge from './SpeedRpmCockpitGauge';
 
 // ============================================================================
 // GERÇEK TÜRKİYE TRAFİK LEVHALARI (SVG) & ŞERİT OKLARI
@@ -261,6 +263,15 @@ function formatElapsedTimeTr(totalSec) {
 // ============================================================================
 export default function LiveNavigationHud({
   isFreeDrive = false,
+  isReplayMode = false,
+  replayTrip = null,
+  replayFrame = null,
+  isReplayPlaying = false,
+  replaySpeed = 1,
+  onToggleReplayPlay,
+  onChangeReplaySpeed,
+  onScrubReplaySec,
+  onRestartReplay,
   isRerouting = false,
   activeVehicleName = '',
   freeDriveElapsedMin = 0,
@@ -305,6 +316,12 @@ export default function LiveNavigationHud({
   onResetSim,
   onOpenAnimModal
 }) {
+  // 4 Modlu Döngüsel Hız/Devir Kokpit Göstergesi:
+  // 0: Sağ Üst Dijital Kompakt -> 1: Sağ Üst Analog Kompakt -> 2: Sol Alt Analog Büyük -> 3: Sol Alt Dijital Büyük -> 0
+  const [gaugeMode, setGaugeMode] = useState(0);
+  const handleCycleGaugeMode = () => setGaugeMode((m) => (m + 1) % 4);
+  const isGaugeBottomLeft = gaugeMode === 2 || gaugeMode === 3;
+
   const speedLimitKmh = Number(roadHud?.speedLimitKmh) || 50;
   const speedVal = Math.max(0, Math.round(Number(liveSpeedKmh) || 0));
   const isOverspeeding = speedVal > speedLimitKmh + 2;
@@ -332,8 +349,8 @@ export default function LiveNavigationHud({
     : gpsFixState === 'locked'
     ? 'bg-emerald-400 animate-pulse'
     : 'bg-amber-400 animate-pulse';
-  const gantry = isFreeDrive ? null : roadHud?.gantry;
-  const signs = Array.isArray(roadHud?.signs) ? roadHud.signs : [];
+  const gantry = isFreeDrive || isReplayMode ? null : roadHud?.gantry;
+  const signs = isReplayMode ? [] : Array.isArray(roadHud?.signs) ? roadHud.signs : [];
   const trafficSegments = Array.isArray(trafficReport?.segments) ? trafficReport.segments : [];
   const trafficDelayMin = Number(trafficReport?.totalDelayMin) || 0;
   const nextDistLabel =
@@ -358,12 +375,51 @@ export default function LiveNavigationHud({
 
   return (
     <>
-      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA (VEYA SERBEST SÜRÜŞ) | SAĞ SABİT GENİŞLİKLİ KOMPAKT HIZ + ALTINDA VİTES/DEVİR HUD */}
+      {/* 1. ÜST PRO COCKPIT HUD: SOL MANEVRA (VEYA SERBEST / KAYIT OYNATMA) | SAĞ 4 MODLU HIZ & DEVİR GÖSTERGESİ */}
       <div className="fixed top-3 left-3 right-3 z-[950] pointer-events-none max-w-3xl mx-auto">
         <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* SOL BLOK: Geniş esnek alan (Hız 100+ olsa bile ASLA daralmaz!) */}
           <div className="pointer-events-auto flex flex-col gap-1.5 flex-1 min-w-0 max-w-[420px]">
-            {isFreeDrive ? (
+            {isReplayMode ? (
+              /* 1A-REPLAY. Defter Seyahat Kaydı Yeniden Oynatma Üst Kartı */
+              <div
+                data-testid="live-replay-card"
+                className="rounded-2xl bg-[#141432]/95 border border-violet-400/45 text-white shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl overflow-hidden"
+              >
+                <div className="px-3 py-2 flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-violet-500/25 border border-violet-400/50 text-violet-300 flex items-center justify-center shrink-0">
+                    <History className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1 overflow-hidden">
+                    <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+                      <span className="px-1.5 py-0.5 rounded-md bg-violet-500/30 border border-violet-400/50 text-violet-200 text-[9px] font-black uppercase tracking-wider shrink-0">
+                        Kayıt Oynatma
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                          replayFrame?.idle
+                            ? 'bg-amber-500/25 text-amber-300'
+                            : 'bg-emerald-500/25 text-emerald-300'
+                        }`}
+                      >
+                        {replayFrame?.idle ? 'Durdu / Rölanti' : `${speedVal} km/s`}
+                      </span>
+                    </div>
+                    <div className="text-xs sm:text-sm font-black text-white truncate mt-0.5 leading-tight">
+                      {replayTrip?.from || 'Başlangıç'} → {replayTrip?.to || 'Bitiş'}
+                    </div>
+                  </div>
+                </div>
+                <div className="bg-[#0b0d22]/95 border-t border-white/10 px-3 py-1.5 flex items-center justify-between gap-2 text-[10.5px] font-bold text-violet-200/90">
+                  <span className="truncate">
+                    {replayTrip?.date} {replayTrip?.time || ''} · {activeVehicleName || 'Araç'}
+                  </span>
+                  <span className="text-[10px] font-black text-emerald-300 shrink-0 tabular-nums">
+                    {replayTrip?.recordedViaGps ? 'Gerçek GPS Logu' : 'Kayıt Yeniden Oynatma'}
+                  </span>
+                </div>
+              </div>
+            ) : isFreeDrive ? (
               /* 1A-SERBEST. Serbest Navigasyon Üst Kartı (Rota Olmadan Seçili Araçla Canlı Sürüş) */
               <div
                 data-testid="live-freedrive-card"
@@ -491,7 +547,7 @@ export default function LiveNavigationHud({
             )}
 
             {/* Rota Dışına Çıkıldığında Anlık Yeniden Rota Çizimi Göstergesi */}
-            {!isFreeDrive && isRerouting && (
+            {!isFreeDrive && !isReplayMode && isRerouting && (
               <div
                 data-testid="live-rerouting-pill"
                 className="px-3 py-1.5 rounded-xl bg-sky-600/95 border border-sky-300/60 text-white text-[11px] font-black flex items-center gap-2 shadow-lg backdrop-blur-md w-fit"
@@ -502,7 +558,7 @@ export default function LiveNavigationHud({
             )}
 
             {/* İleride Sıkışma / Bekleme Uyarısı (Yaklaşınca görünür!) */}
-            {!isFreeDrive && showTrafficLayer && trafficAhead && !isRerouting && (
+            {!isFreeDrive && !isReplayMode && showTrafficLayer && trafficAhead && !isRerouting && (
               <div
                 data-testid="live-traffic-alert"
                 className={`px-2.5 py-1 rounded-xl border text-[10px] font-black flex items-center gap-1.5 shadow-lg backdrop-blur-md w-fit max-w-full ${
@@ -531,113 +587,20 @@ export default function LiveNavigationHud({
             )}
           </div>
 
-          {/* SAĞ BLOK: Kompakt Hız Göstergesi + Altındaki Boşlukta Vites/Devir/Anlık Tüketim HUD'u */}
-          <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
-            <div
-              data-testid="live-speed-hud"
-              data-overspeed={isOverspeeding ? 'true' : 'false'}
-              className={`w-[114px] sm:w-[130px] rounded-2xl px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between gap-1.5 backdrop-blur-xl transition-colors duration-300 ${
-                isOverspeeding
-                  ? 'bg-gradient-to-br from-[#2f101c]/95 to-[#151728]/95 border-2 border-rose-500/90 shadow-[0_0_22px_rgba(244,63,94,0.48)]'
-                  : 'bg-[#0e1e38]/95 border border-sky-300/25 shadow-[0_10px_28px_rgba(0,0,0,0.5)]'
-              }`}
-            >
-              <div className="flex-1 min-w-0 text-right leading-none">
-                <div
-                  className={`text-2xl sm:text-3xl font-black tabular-nums tracking-tight leading-none ${
-                    isOverspeeding
-                      ? 'text-rose-500 drop-shadow-[0_0_10px_rgba(244,63,94,0.65)]'
-                      : 'text-white'
-                  }`}
-                >
-                  {speedVal}
-                </div>
-                <div
-                  className={`text-[8px] font-extrabold uppercase tracking-wider mt-0.5 ${
-                    isOverspeeding ? 'text-rose-300' : 'text-slate-400'
-                  }`}
-                >
-                  km/s
-                </div>
-              </div>
-
-              {/* Kompakt Türkiye Hız Sınırı Levhası (Aşımda Kırmızı Nabız Halkalı!) */}
-              <div className="relative flex items-center justify-center shrink-0">
-                {isOverspeeding && (
-                  <>
-                    <span className="absolute -inset-1.5 rounded-full border-2 border-rose-500/60 animate-ping" />
-                    <span className="absolute -inset-1 rounded-full border border-rose-400/70" />
-                  </>
-                )}
-                <div
-                  title={`Anlık Hız Limiti: ${speedLimitKmh} km/s (${
-                    roadHud?.speedLimitSource === 'osm'
-                      ? 'OpenStreetMap canlı yol levhası'
-                      : 'Türkiye Karayolları yasal limiti'
-                  })`}
-                  className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-white border-[4px] border-red-600 text-slate-950 font-black text-sm sm:text-base tabular-nums flex items-center justify-center shadow-md"
-                >
-                  {speedLimitKmh}
-                </div>
-              </div>
+          {/* SAĞ ÜST BLOK: Mod 0 (Dijital Kompakt) ve Mod 1 (Analog Kompakt) — Tıklayınca Sol Alt Büyük Modlara Geçer! */}
+          {!isGaugeBottomLeft && (
+            <div className="pointer-events-auto flex flex-col items-end shrink-0">
+              <SpeedRpmCockpitGauge
+                gaugeMode={gaugeMode}
+                onCycleMode={handleCycleGaugeMode}
+                speedVal={speedVal}
+                speedLimitKmh={speedLimitKmh}
+                speedLimitSource={roadHud?.speedLimitSource}
+                isOverspeeding={isOverspeeding}
+                physicsTelemetry={physicsTelemetry}
+              />
             </div>
-
-            {/* VİTES · MOTOR DEVRİ (RPM) · ANLIK TÜKETİM HUD'U (Doğrudan Hız Saatinin Altındaki Boşlukta!) */}
-            {physicsTelemetry && (
-              <div
-                data-testid="live-physics-telemetry"
-                className="w-[114px] sm:w-[130px] rounded-2xl bg-[#0e1e38]/95 border border-sky-300/25 text-white shadow-[0_10px_24px_rgba(0,0,0,0.48)] backdrop-blur-xl px-2 py-1.5 space-y-1"
-              >
-                <div className="flex items-center justify-between gap-1 leading-none">
-                  <span className="px-1.5 py-0.5 rounded-md bg-violet-500/30 border border-violet-400/40 text-violet-200 text-[10px] font-black tabular-nums shrink-0">
-                    {physicsTelemetry.gearLabel}
-                  </span>
-                  <span
-                    className={`text-[10.5px] font-black tabular-nums truncate ${
-                      physicsTelemetry.rpmZone === 'redline'
-                        ? 'text-rose-400'
-                        : physicsTelemetry.rpmZone === 'high'
-                        ? 'text-amber-300'
-                        : 'text-slate-100'
-                    }`}
-                  >
-                    {physicsTelemetry.rpm > 0
-                      ? `${physicsTelemetry.rpm.toLocaleString('tr-TR')} d/d`
-                      : 'Start-Stop'}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-1 leading-none pt-0.5 border-t border-white/10">
-                  <span className="text-[10px] font-black tabular-nums text-amber-300 truncate">
-                    {physicsTelemetry.isIdle
-                      ? `${physicsTelemetry.idleUnitsPerHour} ${physicsTelemetry.isEv ? 'kW' : 'L/sa'}`
-                      : `${physicsTelemetry.instantUnitsPer100} ${physicsTelemetry.isEv ? 'kWh' : 'L'}`}
-                  </span>
-                  <span
-                    className={`px-1 py-0.5 rounded text-[8.5px] font-black truncate max-w-[54px] ${
-                      Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8
-                        ? physicsTelemetry.gradePct > 0
-                          ? 'bg-orange-500/25 text-orange-300'
-                          : 'bg-emerald-500/25 text-emerald-300'
-                        : physicsTelemetry.activeTag?.includes('Yokuş') ||
-                          physicsTelemetry.activeTag?.includes('Dur-Kalk') ||
-                          physicsTelemetry.activeTag?.includes('Yüksek')
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : physicsTelemetry.activeTag?.includes('İniş') ||
-                          physicsTelemetry.activeTag === 'Ekonomik'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-sky-500/20 text-sky-300'
-                    }`}
-                    title={physicsTelemetry.activeTag}
-                  >
-                    {Math.abs(Number(physicsTelemetry.gradePct) || 0) >= 0.8
-                      ? `${physicsTelemetry.gradePct > 0 ? '↗+' : '↘'}%${Math.abs(physicsTelemetry.gradePct)}`
-                      : physicsTelemetry.activeTag}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
         {/* 1B. TAM GENİŞLİKLİ ORTALI TÜRKİYE ÜST YÖN & ŞERİT TABELASI (Yaklaşınca açılır, geçince kapanır!)
@@ -726,13 +689,168 @@ export default function LiveNavigationHud({
         )}
       </div>
 
-      {/* 2. ALT CAM TAKSİMETRE HUD'U (SERBEST SÜRÜŞTE SADE TAKSİMETRE · ROTADA TAM PRO COCKPIT + TRAFİK ÇİZELGESİ) */}
+      {/* 1D. SOL ALT KÖŞE BÜYÜK KOKPİT GÖSTERGESİ (Mod 2: Analog Büyük · Mod 3: Dijital Büyük — Tıklayınca Döngü Devam Eder!) */}
+      {isGaugeBottomLeft && (
+        <div
+          data-testid="live-bottom-left-gauge-slot"
+          className={`fixed left-3 z-[955] pointer-events-none transition-all duration-300 ${
+            isFreeDrive
+              ? 'bottom-[108px] sm:bottom-[116px]'
+              : isRealGpsTracking && !isReplayMode
+              ? 'bottom-[116px] sm:bottom-[124px]'
+              : 'bottom-[156px] sm:bottom-[166px]'
+          }`}
+        >
+          <SpeedRpmCockpitGauge
+            gaugeMode={gaugeMode}
+            onCycleMode={handleCycleGaugeMode}
+            speedVal={speedVal}
+            speedLimitKmh={speedLimitKmh}
+            speedLimitSource={roadHud?.speedLimitSource}
+            isOverspeeding={isOverspeeding}
+            physicsTelemetry={physicsTelemetry}
+          />
+        </div>
+      )}
+
+      {/* 2. ALT CAM TAKSİMETRE HUD'U (KAYIT OYNATMA · SERBEST SÜRÜŞ · ROTADA TAM PRO COCKPIT + TRAFİK ÇİZELGESİ) */}
       <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
         <div
           data-testid="live-bottom-hud"
           className="rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-3.5 py-2 space-y-1.5"
         >
-          {isFreeDrive ? (
+          {isReplayMode ? (
+            /* DEFTER KAYDI GERÇEK ZAMANLI YENİDEN OYNATMA OYNATICISI */
+            <>
+              <div className="relative flex items-center">
+                <div
+                  className="relative w-full h-1.5 rounded-full bg-white/15 overflow-hidden"
+                  role="progressbar"
+                  aria-label="Seyahat Oynatma Zaman Çubuğu"
+                  aria-valuenow={Math.round(Number(replayFrame?.progressPct) || 0)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-violet-400 via-sky-400 to-emerald-400 transition-all duration-150"
+                    style={{ width: `${Math.min(100, Math.max(0, Number(replayFrame?.progressPct) || 0))}%` }}
+                  />
+                </div>
+                <input
+                  type="range"
+                  data-testid="replay-scrub-slider"
+                  min="0"
+                  max={Math.max(1, Number(replayFrame?.totalSec) || 60)}
+                  step="1"
+                  value={Math.round(Number(replayFrame?.t) || 0)}
+                  onChange={(e) => onScrubReplaySec && onScrubReplaySec(Number(e.target.value))}
+                  aria-label="Seyahat Zaman Kaydırıcısı"
+                  className="absolute inset-0 w-full h-4 -top-1 opacity-0 cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div
+                    data-testid="live-cash-total"
+                    className="inline-flex items-baseline gap-1 whitespace-nowrap text-[22px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
+                  >
+                    <span>
+                      {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2
+                      })}
+                    </span>
+                    <span className="text-lg sm:text-2xl">₺</span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-bold leading-tight">
+                    <span data-testid="live-fuel-amount-badge" className="text-slate-300 tabular-nums whitespace-nowrap">
+                      Yakıt:{' '}
+                      <b className="text-emerald-300">
+                        {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
+                      </b>{' '}
+                      <span className="text-amber-300 font-black">
+                        ({formattedFuelUnits} {fuelUnitSymbol})
+                      </span>
+                    </span>
+                    {Number(liveTollAndOtherCost) > 0 && (
+                      <span className="text-amber-300 whitespace-nowrap">
+                        Gişe: <b>{Math.round(Number(liveTollAndOtherCost) || 0)} ₺</b>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <div className="flex items-center justify-end gap-1 text-base sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
+                      <History className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      <span data-testid="live-driven-km">{formatDistTr(Number(effectiveDrivenKm) || 0)}</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
+                      <Clock className="w-3 h-3 text-violet-400" />
+                      <span data-testid="live-elapsed-time">
+                        {formatElapsedTimeTr(replayFrame?.t || 0)} / {formatElapsedTimeTr(replayFrame?.totalSec || 0)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onStopNavigation}
+                    title="Oynatmayı Bitir ve Deftere Dön"
+                    aria-label="Bitir"
+                    className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-600 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center transition shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[10px] font-bold text-violet-200/90 truncate">
+                  {replayFrame?.idle ? '⏸ Araç durdu / rölanti' : `▶ ${speedVal} km/s · ${replayFrame?.gear || 'N'}`}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="replay-play-toggle-btn"
+                    onClick={onToggleReplayPlay}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                      isReplayPlaying ? 'bg-amber-500 text-slate-950' : 'bg-violet-600 text-white'
+                    }`}
+                  >
+                    {isReplayPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    {isReplayPlaying ? 'Duraklat' : 'Oynat'}
+                  </button>
+
+                  <select
+                    data-testid="replay-speed-select"
+                    value={replaySpeed}
+                    onChange={(e) => onChangeReplaySpeed && onChangeReplaySpeed(Number(e.target.value))}
+                    aria-label="Oynatma Hızı"
+                    className="px-2 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-black text-violet-200 outline-none"
+                  >
+                    <option value={1}>1x (Gerçek)</option>
+                    <option value={2}>2x</option>
+                    <option value={5}>5x</option>
+                    <option value={10}>10x</option>
+                    <option value={20}>20x</option>
+                    <option value={40}>40x</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={onRestartReplay}
+                    title="Başa Sar"
+                    className="p-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : isFreeDrive ? (
             /* SERBEST NAVİGASYON ALT TAKSİMETRE ÇUBUĞU (ROTA OLMADAN CANLI MALİYET & KM) */
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">

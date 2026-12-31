@@ -39,8 +39,11 @@ export default function NavMapCanvas({
   telemetry,
   isNavigating,
   isFreeDrive = false,
+  isReplayMode = false,
+  replayFrame = null,
   gpsDrivenTrail = [],
   showTrafficLayer = true,
+  tomtomTrafficKey = '',
   onToggleTrafficLayer,
   trafficReport = null,
   currentKm = 0,
@@ -70,6 +73,7 @@ export default function NavMapCanvas({
   const mapRotateWrapperRef = useRef(null);
   const mapRef = useRef(null);
   const baseLayerGroupRef = useRef(null);
+  const tomtomTrafficLayerRef = useRef(null);
   const altLayerRef = useRef(null);
   const routeLayerRef = useRef(null);
   const trafficLayerRef = useRef(null);
@@ -563,20 +567,57 @@ export default function NavMapCanvas({
     Math.floor((Number(currentKm) || 0) * 4) // 250m adımda yenile -> sıfır kasma!
   ]);
 
-  // Canlı Navigasyon / Serbest Sürüş Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
+  // GERÇEK CANLI TRAFİK AKIŞI HARİTA KATMANI (TomTom Traffic Flow — Anahtar girildiğinde tüm Türkiye yolları gerçek canlı renklenir!)
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current || !window.L) return;
+    const L = window.L;
+    const map = mapRef.current;
+
+    if (tomtomTrafficLayerRef.current) {
+      map.removeLayer(tomtomTrafficLayerRef.current);
+      tomtomTrafficLayerRef.current = null;
+    }
+
+    const cleanKey = String(tomtomTrafficKey || '').trim();
+    if (showTrafficLayer && cleanKey.length >= 12) {
+      tomtomTrafficLayerRef.current = L.tileLayer(
+        `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?tileSize=256&thickness=8&key=${encodeURIComponent(
+          cleanKey
+        )}`,
+        {
+          maxZoom: 19,
+          opacity: 0.88,
+          zIndex: 420
+        }
+      ).addTo(map);
+    }
+
+    return () => {
+      if (tomtomTrafficLayerRef.current && mapRef.current) {
+        mapRef.current.removeLayer(tomtomTrafficLayerRef.current);
+        tomtomTrafficLayerRef.current = null;
+      }
+    };
+  }, [leafletReady, showTrafficLayer, tomtomTrafficKey]);
+
+  // Canlı Navigasyon / Serbest Sürüş / Kayıt Oynatma Başladığında Gerçek Sokak/Otoyol Zoom Seviyesine Yaklaş!
   useEffect(() => {
     if (!leafletReady || !mapRef.current) return;
     if (isNavigating && !prevNavigatingRef.current) {
       gpsCenteredOnceRef.current = false;
       const rawPos = telemetry?.position;
-      const lat = isFreeDrive
+      const lat = isReplayMode && Number.isFinite(replayFrame?.lat)
+        ? replayFrame.lat
+        : isFreeDrive
         ? Number.isFinite(liveGpsPos?.lat)
           ? liveGpsPos.lat
           : fromPoint.lat
         : Array.isArray(rawPos)
         ? rawPos[0]
         : fromPoint.lat;
-      const lng = isFreeDrive
+      const lng = isReplayMode && Number.isFinite(replayFrame?.lng)
+        ? replayFrame.lng
+        : isFreeDrive
         ? Number.isFinite(liveGpsPos?.lng)
           ? liveGpsPos.lng
           : fromPoint.lng
@@ -584,14 +625,14 @@ export default function NavMapCanvas({
         ? rawPos[1]
         : fromPoint.lng;
       if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        mapRef.current.setView([lat, lng], isFreeDrive ? 16 : 14, { animate: true });
+        mapRef.current.setView([lat, lng], isFreeDrive || isReplayMode ? 15 : 14, { animate: true });
       }
     }
     if (!isNavigating) {
       gpsCenteredOnceRef.current = false;
     }
     prevNavigatingRef.current = isNavigating;
-  }, [leafletReady, isNavigating, isFreeDrive, fromPoint.lat, fromPoint.lng]);
+  }, [leafletReady, isNavigating, isFreeDrive, isReplayMode, replayFrame?.lat, replayFrame?.lng, fromPoint.lat, fromPoint.lng]);
 
   // Gerçek GPS İlk Uydu Kilidi Geldiğinde Haritayı Hemen Gerçek Konuma & Sokak Seviyesine (Zoom 16) Odakla!
   useEffect(() => {
@@ -749,7 +790,7 @@ export default function NavMapCanvas({
     }
 
     // Navigasyon kapalıysa canlı rota & araç katmanlarını temizle
-    if (!isNavigating || (!isFreeDrive && !telemetry)) {
+    if (!isNavigating || (!isFreeDrive && !isReplayMode && !telemetry) || (isReplayMode && !replayFrame)) {
       [remGlowRef, remCaseRef, remCoreRef, passedLineRef, vehicleMarkerRef].forEach((r) => {
         if (r.current) {
           lGroup.removeLayer(r.current);
@@ -760,23 +801,33 @@ export default function NavMapCanvas({
       return;
     }
 
-    // 2. Kalıcı Kalan Rota (Trafik katmanı kapalıysa neon yeşil şerit; trafik açıkken renkli trafik katmanı çizer!)
+    // 2. Kalıcı Kalan Rota (Kayıt Oynatmada tüm kayıtlı yol soluk mor; normal rotada trafik kapalıysa neon yeşil!)
     const useColoredTraffic =
       showTrafficLayer &&
       !isFreeDrive &&
+      !isReplayMode &&
       !(Array.isArray(hybridMapLegs) && hybridMapLegs.length > 0) &&
       Array.isArray(trafficReport?.segments) &&
       trafficReport.segments.length > 0;
-    const remPts =
-      !isFreeDrive && Array.isArray(telemetry?.remainingPolyline) && telemetry.remainingPolyline.length >= 2
-        ? telemetry.remainingPolyline
-        : [];
+    const remPts = isReplayMode
+      ? Array.isArray(replayFrame?.fullPolyline) && replayFrame.fullPolyline.length >= 2
+        ? replayFrame.fullPolyline
+        : []
+      : !isFreeDrive && Array.isArray(telemetry?.remainingPolyline) && telemetry.remainingPolyline.length >= 2
+      ? telemetry.remainingPolyline
+      : [];
     if (remPts.length >= 2 && !useColoredTraffic) {
+      const glowCol = isReplayMode ? '#8b5cf6' : '#22c55e';
+      const caseCol = isReplayMode ? '#3b0764' : '#064e3b';
+      const coreCol = isReplayMode ? '#c4b5fd' : '#4ade80';
       if (!remGlowRef.current) {
-        remGlowRef.current = L.polyline(remPts, { color: '#22c55e', weight: 14, opacity: 0.24 }).addTo(lGroup);
-        remCaseRef.current = L.polyline(remPts, { color: '#064e3b', weight: 9, opacity: 0.65 }).addTo(lGroup);
-        remCoreRef.current = L.polyline(remPts, { color: '#4ade80', weight: 5.5, opacity: 0.98 }).addTo(lGroup);
+        remGlowRef.current = L.polyline(remPts, { color: glowCol, weight: 12, opacity: isReplayMode ? 0.18 : 0.24 }).addTo(lGroup);
+        remCaseRef.current = L.polyline(remPts, { color: caseCol, weight: 8, opacity: isReplayMode ? 0.45 : 0.65 }).addTo(lGroup);
+        remCoreRef.current = L.polyline(remPts, { color: coreCol, weight: 4.5, opacity: isReplayMode ? 0.6 : 0.98 }).addTo(lGroup);
       } else {
+        remGlowRef.current.setStyle({ color: glowCol, opacity: isReplayMode ? 0.18 : 0.24 });
+        remCaseRef.current.setStyle({ color: caseCol, opacity: isReplayMode ? 0.45 : 0.65 });
+        remCoreRef.current.setStyle({ color: coreCol, opacity: isReplayMode ? 0.6 : 0.98 });
         remGlowRef.current.setLatLngs(remPts);
         remCaseRef.current.setLatLngs(remPts);
         remCoreRef.current.setLatLngs(remPts);
@@ -790,17 +841,20 @@ export default function NavMapCanvas({
       });
     }
 
-    // 3. Kalıcı Kat Edilen Rota / Serbest Sürüş İzi (Gerçek GPS'te gerçek sürüş izi korunur!)
-    const passed =
-      (isFreeDrive || isRealGpsTracking) && Array.isArray(gpsDrivenTrail) && gpsDrivenTrail.length >= 2
-        ? gpsDrivenTrail
-        : isFreeDrive
-        ? []
-        : telemetry?.passedPolyline || telemetry?.traveledPolyline;
+    // 3. Kalıcı Kat Edilen Rota / Serbest Sürüş / Kayıt Oynatma İzi
+    const passed = isReplayMode
+      ? Array.isArray(replayFrame?.passedPolyline) && replayFrame.passedPolyline.length >= 2
+        ? replayFrame.passedPolyline
+        : []
+      : (isFreeDrive || isRealGpsTracking) && Array.isArray(gpsDrivenTrail) && gpsDrivenTrail.length >= 2
+      ? gpsDrivenTrail
+      : isFreeDrive
+      ? []
+      : telemetry?.passedPolyline || telemetry?.traveledPolyline;
     if (Array.isArray(passed) && passed.length >= 2) {
-      const trailColor = isFreeDrive ? '#10b981' : '#f59e0b';
+      const trailColor = isReplayMode ? '#a855f7' : isFreeDrive ? '#10b981' : '#f59e0b';
       if (!passedLineRef.current) {
-        passedLineRef.current = L.polyline(passed, { color: trailColor, weight: 6, opacity: 0.92 }).addTo(lGroup);
+        passedLineRef.current = L.polyline(passed, { color: trailColor, weight: 6, opacity: 0.95 }).addTo(lGroup);
       } else {
         passedLineRef.current.setStyle({ color: trailColor });
         passedLineRef.current.setLatLngs(passed);
@@ -812,14 +866,18 @@ export default function NavMapCanvas({
 
     // 4. Hedef Koordinat & Yön Açısı
     const rawPos = telemetry?.position;
-    let targetLat = isFreeDrive
+    let targetLat = isReplayMode
+      ? replayFrame?.lat
+      : isFreeDrive
       ? Number.isFinite(liveGpsPos?.lat)
         ? liveGpsPos.lat
         : fromPoint.lat
       : Array.isArray(rawPos)
       ? rawPos[0]
       : rawPos?.lat;
-    let targetLng = isFreeDrive
+    let targetLng = isReplayMode
+      ? replayFrame?.lng
+      : isFreeDrive
       ? Number.isFinite(liveGpsPos?.lng)
         ? liveGpsPos.lng
         : fromPoint.lng
@@ -827,7 +885,7 @@ export default function NavMapCanvas({
       ? rawPos[1]
       : rawPos?.lng;
 
-    if (!isFreeDrive && isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
+    if (!isReplayMode && !isFreeDrive && isRealGpsTracking && liveGpsPos && Number.isFinite(liveGpsPos.lat) && Number.isFinite(liveGpsPos.lng)) {
       if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) {
         targetLat = liveGpsPos.lat;
         targetLng = liveGpsPos.lng;
@@ -844,8 +902,12 @@ export default function NavMapCanvas({
       }
     }
 
-    let headingDeg = Number.isFinite(liveGpsPos?.heading) ? liveGpsPos.heading : smoothHeadingRef.current;
-    if (!isFreeDrive && !Number.isFinite(liveGpsPos?.heading) && remPts.length >= 2 && Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
+    let headingDeg = isReplayMode && Number.isFinite(replayFrame?.hdg)
+      ? replayFrame.hdg
+      : Number.isFinite(liveGpsPos?.heading)
+      ? liveGpsPos.heading
+      : smoothHeadingRef.current;
+    if (!isReplayMode && !isFreeDrive && !Number.isFinite(liveGpsPos?.heading) && remPts.length >= 2 && Number.isFinite(targetLat) && Number.isFinite(targetLng)) {
       const lookIdx = Math.min(remPts.length - 1, 3);
       const nextPt = remPts[lookIdx] || remPts[1];
       if (nextPt) {
@@ -853,14 +915,16 @@ export default function NavMapCanvas({
       }
     }
 
-    const shownCash =
-      displayLiveCashTotal !== null && Number.isFinite(Number(displayLiveCashTotal))
-        ? Number(displayLiveCashTotal)
-        : Number(telemetry?.liveCashTotal) || 0;
-    const shownKm =
-      displayDrivenKm !== null && Number.isFinite(Number(displayDrivenKm))
-        ? Number(displayDrivenKm)
-        : Number(telemetry?.currentKm) || 0;
+    const shownCash = isReplayMode
+      ? Number(replayFrame?.cash) || 0
+      : displayLiveCashTotal !== null && Number.isFinite(Number(displayLiveCashTotal))
+      ? Number(displayLiveCashTotal)
+      : Number(telemetry?.liveCashTotal) || 0;
+    const shownKm = isReplayMode
+      ? Number(replayFrame?.km) || 0
+      : displayDrivenKm !== null && Number.isFinite(Number(displayDrivenKm))
+      ? Number(displayDrivenKm)
+      : Number(telemetry?.currentKm) || 0;
     const pillText = `${Math.round(shownCash).toLocaleString('tr-TR')} ₺ · ${shownKm.toFixed(1).replace('.', ',')} km`;
 
     if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
@@ -934,10 +998,11 @@ export default function NavMapCanvas({
       vehicleMarkerRef.current.setLatLng([targetLat, targetLng]);
     } else {
       const measuredInterval = g.lastTargetMs > 0 ? now - g.lastTargetMs : 120;
-      // Gerçek GPS (~1 Hz): 400–1150ms boyunca ipek gibi kayış; Simülasyon (100ms): 140ms kesintisiz kayış!
-      const adaptiveDur = isRealGpsTracking
-        ? Math.min(1150, Math.max(380, measuredInterval * 1.05))
-        : 140;
+      // Gerçek GPS (~1 Hz): 400–1150ms boyunca ipek gibi kayış; Kayıt Oynatma / Simülasyon (100ms): 140ms kesintisiz kayış!
+      const adaptiveDur =
+        isRealGpsTracking && !isReplayMode
+          ? Math.min(1150, Math.max(380, measuredInterval * 1.05))
+          : 140;
 
       g.fromLat = g.curLat;
       g.fromLng = g.curLng;
@@ -953,6 +1018,8 @@ export default function NavMapCanvas({
     leafletReady,
     isNavigating,
     isFreeDrive,
+    isReplayMode,
+    replayFrame,
     gpsDrivenTrail,
     showTrafficLayer,
     trafficReport,

@@ -24,7 +24,12 @@ import {
   RotateCcw,
   Sliders,
   Pencil,
-  X
+  X,
+  Play,
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Clock
 } from 'lucide-react';
 import {
   VEHICLE_DATABASE,
@@ -48,6 +53,10 @@ import {
   lookupModelDrivetrainSpec,
   buildSpeedGearRpmFuelTable
 } from '../utils/vehiclePhysicsEngine';
+import {
+  formatReplayClock,
+  buildTelemetryEvents
+} from '../utils/tripReplayEngine';
 import VehicleDrivvoPanel from './VehicleDrivvoPanel';
 
 const ALL_CATALOG = getAllVehicleCatalogEntries();
@@ -158,9 +167,11 @@ export default function GaragePanel({
   onUpdateActiveVehicle,
   onUpdateVehicle,
   onDeleteVehicle,
-  onReloadTripRoute
+  onReloadTripRoute,
+  onReplayTrip
 }) {
   const [garageMode, setGarageMode] = useState(initialSubMode || 'vehicles'); // 'vehicles' | 'trips' | 'drivvo'
+  const [expandedLogTripId, setExpandedLogTripId] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [addMode, setAddMode] = useState('catalog'); // 'catalog' | 'manual'
   const [showPhysicsPanel, setShowPhysicsPanel] = useState(true);
@@ -779,6 +790,41 @@ export default function GaragePanel({
               {activeDrivvo.tripLogs.map((trip) => {
                 const diff = Math.round((Number(trip.actualCost) || 0) - (Number(trip.plannedCost) || 0));
                 const unitLabel = activeVehicle.fuel?.includes('elektrik') ? 'kWh' : 'L';
+                const logSamples = Array.isArray(trip.telemetryLog) ? trip.telemetryLog : [];
+                const logEvents =
+                  Array.isArray(trip.telemetryEvents) && trip.telemetryEvents.length > 0
+                    ? trip.telemetryEvents
+                    : logSamples.length > 0
+                    ? buildTelemetryEvents(logSamples, trip)
+                    : [];
+                const isLogExpanded = expandedLogTripId === trip.id;
+                const canReloadRoute =
+                  Boolean(trip.fromPoint && trip.toPoint) || logSamples.length >= 2;
+                const durationLabel = trip.durationSec
+                  ? formatReplayClock(trip.durationSec)
+                  : trip.durationMin
+                  ? `${trip.durationMin} dk`
+                  : '—';
+                // Mini hız profili çubukları (en fazla 28 çubuk: kırmızı/amber duruş, yeşil/mavi akış)
+                const sparkBars = [];
+                if (logSamples.length >= 2) {
+                  const barCount = Math.min(28, logSamples.length);
+                  const maxSpd = Math.max(40, ...logSamples.map((s) => Number(s.spd) || 0));
+                  for (let b = 0; b < barCount; b++) {
+                    const sIdx = Math.min(
+                      logSamples.length - 1,
+                      Math.floor((b / Math.max(1, barCount - 1)) * (logSamples.length - 1))
+                    );
+                    const sp = Number(logSamples[sIdx]?.spd) || 0;
+                    sparkBars.push({
+                      pct: Math.max(10, Math.round((sp / maxSpd) * 100)),
+                      idle: sp < 3,
+                      fast: sp >= 75,
+                      spd: sp,
+                      t: logSamples[sIdx]?.t || 0
+                    });
+                  }
+                }
                 return (
                   <div
                     key={trip.id}
@@ -796,6 +842,15 @@ export default function GaragePanel({
                           {trip.isFreeDrive && (
                             <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
                               Serbest Sürüş
+                            </span>
+                          )}
+                          {logSamples.length >= 2 ? (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                              {trip.recordedViaGps ? 'GPS Log' : 'Sürüş Logu'} · {logSamples.length} nokta
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-300">
+                              Özet Kayıt
                             </span>
                           )}
                         </div>
@@ -830,8 +885,8 @@ export default function GaragePanel({
                         <div className="text-xs font-black text-sky-400 tabular-nums">
                           {trip.drivenKm} km
                         </div>
-                        <div className="text-[9px] opacity-70">
-                          {trip.durationMin ? `${trip.durationMin} dk` : '—'}
+                        <div className="text-[9px] opacity-70 tabular-nums">
+                          {durationLabel}
                           {trip.avgSpeedKmh ? ` · ${trip.avgSpeedKmh} km/s` : ''}
                         </div>
                       </div>
@@ -846,25 +901,156 @@ export default function GaragePanel({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-[10px] opacity-75 pt-0.5 flex-wrap">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span>Yakıt: <b>{trip.fuelCost || 0} ₺</b></span>
-                        <span>Gişe: <b>{trip.tollCost || 0} ₺</b></span>
-                        {Number(trip.stopAndGoCount) > 0 && <span>Dur-Kalk: <b>{trip.stopAndGoCount}</b></span>}
-                        {Number(trip.idleSeconds) >= 15 && (
-                          <span>Rölanti: <b>{Math.round(trip.idleSeconds / 60)} dk</b></span>
-                        )}
-                      </div>
-                      {onReloadTripRoute && trip.fromPoint && trip.toPoint && (
+                    <div className="flex items-center gap-2 flex-wrap text-[10px] opacity-80">
+                      <span>Yakıt: <b>{trip.fuelCost || 0} ₺</b></span>
+                      <span>Gişe: <b>{trip.tollCost || 0} ₺</b></span>
+                      {Number(trip.maxSpeedKmh) > 0 && <span>Maks: <b>{trip.maxSpeedKmh} km/s</b></span>}
+                      {Number(trip.stopAndGoCount) > 0 && <span>Dur-Kalk: <b>{trip.stopAndGoCount}</b></span>}
+                      {Number(trip.idleSeconds) >= 10 && (
+                        <span>
+                          Rölanti:{' '}
+                          <b>
+                            {trip.idleSeconds >= 60
+                              ? `${Math.round(trip.idleSeconds / 60)} dk`
+                              : `${trip.idleSeconds} sn`}
+                          </b>
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Aksiyon Çubuğu: Seyahati Yeniden Oynat · Sürüş Logu · Rotayı Yeniden Kullan */}
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-800/60">
+                      {onReplayTrip && (
                         <button
                           type="button"
-                          onClick={() => onReloadTripRoute(trip)}
-                          className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white font-extrabold flex items-center gap-1 transition"
+                          data-testid="replay-trip-btn"
+                          onClick={() => onReplayTrip(trip)}
+                          className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10.5px] font-black flex items-center gap-1 shadow-sm transition"
                         >
-                          <RotateCcw className="w-3 h-3" /> Rotayı Yükle
+                          <Play className="w-3 h-3 fill-current" /> Seyahati Oynat
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="toggle-trip-log-btn"
+                        onClick={() => setExpandedLogTripId(isLogExpanded ? null : trip.id)}
+                        className={`px-2 py-1.5 rounded-lg text-[10.5px] font-extrabold border flex items-center gap-1 transition ${
+                          isLogExpanded
+                            ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
+                            : darkMode
+                            ? 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                            : 'bg-slate-100 border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        <Activity className="w-3 h-3" />
+                        Sürüş Logu
+                        {isLogExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </button>
+
+                      {onReloadTripRoute && canReloadRoute && (
+                        <button
+                          type="button"
+                          data-testid="reload-trip-route-btn"
+                          onClick={() => onReloadTripRoute(trip)}
+                          className="px-2 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white text-[10.5px] font-extrabold flex items-center gap-1 transition ml-auto"
+                        >
+                          <RotateCcw className="w-3 h-3" /> Rotayı Yeniden Kullan
                         </button>
                       )}
                     </div>
+
+                    {/* AÇILIR GERÇEK SÜRÜŞ LOGU & HIZ PROFİLİ */}
+                    {isLogExpanded && (
+                      <div
+                        data-testid="trip-log-detail-panel"
+                        className={`p-2.5 rounded-xl border space-y-2 text-[10px] ${
+                          darkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        {/* Hız Profili Çubuk Grafiği (Durdu vs Hızlı Gitti) */}
+                        {sparkBars.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[9px] font-bold opacity-75">
+                              <span>Hız &amp; Duruş Profili (00:00 → {durationLabel})</span>
+                              <span>Maks {trip.maxSpeedKmh || 0} km/s</span>
+                            </div>
+                            <div className="h-9 flex items-end gap-[2px] px-1 pt-1 rounded-lg bg-slate-950/80 border border-slate-800">
+                              {sparkBars.map((bar, idx) => (
+                                <div
+                                  key={idx}
+                                  title={`${formatReplayClock(bar.t)} · ${bar.spd} km/s`}
+                                  style={{ height: `${bar.pct}%` }}
+                                  className={`flex-1 rounded-t-sm ${
+                                    bar.idle
+                                      ? 'bg-amber-500/80'
+                                      : bar.fast
+                                      ? 'bg-sky-400'
+                                      : 'bg-emerald-400'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-3 text-[8.5px] opacity-70">
+                              <span className="flex items-center gap-1">
+                                <span className="w-2 h-2 rounded-xs bg-amber-500 inline-block" /> Durdu / Rölanti
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <span className="w-2 h-2 rounded-xs bg-emerald-400 inline-block" /> Normal Seyir
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <span className="w-2 h-2 rounded-xs bg-sky-400 inline-block" /> Hızlı Seyir (75+)
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Zaman Damgalı Olay Günlüğü */}
+                        <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                          {logEvents.length > 0 ? (
+                            logEvents.map((ev, i) => (
+                              <div
+                                key={`${ev.t}_${i}`}
+                                className="flex items-center justify-between gap-2 py-1 border-b border-slate-800/60 last:border-b-0"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-mono text-[9px] font-bold shrink-0">
+                                    {formatReplayClock(ev.t)}
+                                  </span>
+                                  <span
+                                    className={`font-bold truncate ${
+                                      ev.type === 'stop'
+                                        ? 'text-amber-300'
+                                        : ev.type === 'peak'
+                                        ? 'text-sky-300'
+                                        : ev.type === 'toll'
+                                        ? 'text-rose-300'
+                                        : 'text-slate-200'
+                                    }`}
+                                  >
+                                    {ev.label}
+                                  </span>
+                                </div>
+                                <span className="opacity-70 font-mono text-[9px] shrink-0">{ev.detail}</span>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="space-y-1 text-[10px] opacity-80">
+                              <div className="flex items-center gap-1.5">
+                                <Clock className="w-3 h-3 text-violet-400 shrink-0" />
+                                <span>
+                                  Özet kayıt ({trip.drivenKm} km · {durationLabel} · Dur-Kalk: {trip.stopAndGoCount || 0} · Rölanti:{' '}
+                                  {Math.round((trip.idleSeconds || 0) / 60)} dk).
+                                </span>
+                              </div>
+                              <div className="text-[9.5px] text-emerald-300/90">
+                                <b>&quot;Seyahati Oynat&quot;</b> ile bu seyahati gerçek süreyle haritada yeniden izleyebilirsiniz. Bundan sonraki tüm GPS sürüşleriniz saniye saniye detaylı loglanır.
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

@@ -116,6 +116,12 @@ import {
   fetchRouteElevationProfile,
   sampleGradeAtKm
 } from './utils/vehiclePhysicsEngine';
+import {
+  downsampleTelemetryLog,
+  buildTelemetryEvents,
+  synthesizeFallbackReplaySamples,
+  sampleReplayFrameAtTime
+} from './utils/tripReplayEngine';
 
 function formatDurationTr(min) {
   const m = Math.max(1, Math.round(min || 0));
@@ -469,6 +475,32 @@ export default function App() {
   const [tripPlannedEstimate, setTripPlannedEstimate] = useState(null);
   const [osmRoadSnapshot, setOsmRoadSnapshot] = useState(null);
 
+  // DEFTER SEYAHAT KAYDI YENİDEN OYNATMA (GERÇEK SÜRELİ + HIZLANDIRILABİLİR)
+  const [replaySession, setReplaySession] = useState(null); // { trip, samples, totalSec }
+  const [replayElapsedSec, setReplayElapsedSec] = useState(0);
+  const [isReplayPlaying, setIsReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState(1);
+
+  // OPSİYONEL GERÇEK CANLI TRAFİK AKIŞI ANAHTARI (TomTom Traffic Flow — ücretsiz 2.500 istek/gün)
+  const [tomtomTrafficKey, setTomtomTrafficKey] = useState(() => {
+    try {
+      return (
+        localStorage.getItem('yolparasi_tomtom_key') ||
+        (typeof import.meta !== 'undefined' && import.meta.env?.VITE_TOMTOM_API_KEY) ||
+        ''
+      );
+    } catch {
+      return '';
+    }
+  });
+  const [tomtomKeyDraft, setTomtomKeyDraft] = useState(() => {
+    try {
+      return localStorage.getItem('yolparasi_tomtom_key') || '';
+    } catch {
+      return '';
+    }
+  });
+
   const gpsWatchRef = useRef(null);
   const prevCrossedRef = useRef(0);
   const lastSpokenRef = useRef(null);
@@ -482,6 +514,12 @@ export default function App() {
   const prevGpsFixRef = useRef(null);
   const prevOdoFixRef = useRef(null);
   const gpsOdometerKmRef = useRef(0);
+  const gpsAccruedFuelCostRef = useRef(0);
+  const gpsAccruedTollCostRef = useRef(0);
+  const gpsAccruedLitersRef = useRef(0);
+  const tripLogSamplesRef = useRef([]);
+  const lastSampleLoggedMsRef = useRef(0);
+  const recordedViaGpsRef = useRef(false);
   const lastGpsFixAtRef = useRef(0);
   const gpsFallbackTimerRef = useRef(null);
   const prevGpsAltRef = useRef(null);
@@ -1495,9 +1533,69 @@ export default function App() {
     }
   }, [isNavigating, voiceEnabled, bannerStep, telemetry.currentStep, currentKm, isSimulating, isRealGpsTracking]);
 
+  // DEFTER SEYAHAT KAYDI YENİDEN OYNATMA MOTORU (GERÇEK SÜRE + 1x..40x HIZLANDIRMA)
+  const isReplayMode = Boolean(replaySession);
+  const activeReplayFrame = useMemo(
+    () => (replaySession ? sampleReplayFrameAtTime(replaySession.samples, replayElapsedSec) : null),
+    [replaySession, replayElapsedSec]
+  );
+
+  const replayPhysicsTelemetry = useMemo(() => {
+    if (!isReplayMode || !activeReplayFrame) return null;
+    const unitPrice =
+      Number(fuelPrices?.[effectiveActiveVehicle.fuel]) ||
+      Number(calculationResult?.unitPrice) ||
+      78.4;
+    const phys = computeLivePhysicsConsumption({
+      speedKmh: activeReplayFrame.spd,
+      accelMs2: 0,
+      gradePct: activeReplayFrame.grd || 0,
+      stopAndGoIntensity: activeReplayFrame.idle ? 0.65 : activeReplayFrame.spd <= 20 ? 0.45 : 0.1,
+      vehicle: effectiveActiveVehicle,
+      fuelPrice: unitPrice,
+      baseCityCons: calculationResult?.effCityCons || effectiveActiveVehicle.cityCons,
+      baseHighwayCons: calculationResult?.effHwyCons || effectiveActiveVehicle.highwayCons
+    });
+    return {
+      ...phys,
+      gearLabel: activeReplayFrame.gear || phys.gearLabel,
+      rpm: Number.isFinite(activeReplayFrame.rpm) ? activeReplayFrame.rpm : phys.rpm,
+      instantUnitsPer100:
+        activeReplayFrame.inst > 0 ? activeReplayFrame.inst : phys.instantUnitsPer100,
+      gradePct: activeReplayFrame.grd ?? phys.gradePct,
+      isIdle: activeReplayFrame.idle,
+      activeTag: activeReplayFrame.tag || phys.activeTag
+    };
+  }, [
+    isReplayMode,
+    activeReplayFrame,
+    fuelPrices,
+    effectiveActiveVehicle,
+    calculationResult?.unitPrice,
+    calculationResult?.effCityCons,
+    calculationResult?.effHwyCons
+  ]);
+
+  useEffect(() => {
+    if (!replaySession || !isReplayPlaying) return;
+    const tickMs = 100;
+    const totalSec = Math.max(1, Number(replaySession.totalSec) || 1);
+    const timer = setInterval(() => {
+      setReplayElapsedSec((prev) => {
+        const next = prev + (tickMs / 1000) * replaySpeed;
+        if (next >= totalSec) {
+          setIsReplayPlaying(false);
+          return totalSec;
+        }
+        return next;
+      });
+    }, tickMs);
+    return () => clearInterval(timer);
+  }, [replaySession, isReplayPlaying, replaySpeed]);
+
   // Canlı Sürüş Simülasyonu (Trafik + Araç Tipi + Yol Tipi + Hız Limitlerine Göre Dinamik Hız)
   useEffect(() => {
-    if (!isNavigating || !isSimulating) return;
+    if (!isNavigating || !isSimulating || isReplayMode) return;
     const tickMs = 100;
     const isTollFreeRoute = Boolean(selectedRouteAlt?.isTollFree);
 
@@ -1518,9 +1616,56 @@ export default function App() {
 
         liveSpeedRef.current = dyn.speedKmh;
         setLiveSpeedKmh(dyn.speedKmh);
+        if (dyn.speedKmh > maxSpeedKmhRef.current) maxSpeedKmhRef.current = dyn.speedKmh;
 
         const kmPerSec = Math.max(4, dyn.speedKmh) / 3600;
         const next = prev + kmPerSec * simSpeed * (tickMs / 1000);
+        const clampedNext = Math.min(itinerary.totalDistanceKm, next);
+
+        // Simülasyon sürüşünü de her ~8 tickte bir Defter loguna kaydet ki tüm kayıtlar yeniden oynatılabilsin!
+        if (simTickRef.current % 8 === 0 || clampedNext >= itinerary.totalDistanceKm) {
+          const snapState = computeLiveTaximeterState(itinerary, clampedNext, { includeOwnership: false });
+          const pos = Array.isArray(snapState.position) ? snapState.position : null;
+          if (pos && Number.isFinite(pos[0]) && Number.isFinite(pos[1])) {
+            const unitPrice = activeFuelUnitPriceRef.current || 78.4;
+            const gradePct = sampleGradeAtKm(routeElevationRef.current, clampedNext);
+            const effVeh = effectiveVehicleRef.current;
+            const phys = computeLivePhysicsConsumption({
+              speedKmh: dyn.speedKmh,
+              accelMs2: 0,
+              gradePct,
+              stopAndGoIntensity: dyn.speedKmh <= 20 ? 0.5 : 0.1,
+              vehicle: effVeh,
+              fuelPrice: unitPrice
+            });
+            const lastLoggedT = tripLogSamplesRef.current[tripLogSamplesRef.current.length - 1]?.t || 0;
+            const stepDt = Math.max(1, (8 * simSpeed * tickMs) / 1000);
+            const fuelC = Number(snapState.liveFuelOrMeterCost) || 0;
+            const tollC =
+              (Number(snapState.liveTollAndFerryCost) || 0) +
+              (Number(snapState.liveTicketCost) || 0) +
+              (Number(snapState.liveParkingCost) || 0);
+            tripLogSamplesRef.current.push({
+              t: Number((tripLogSamplesRef.current.length === 0 ? 0 : lastLoggedT + stepDt).toFixed(1)),
+              lat: Number(pos[0].toFixed(6)),
+              lng: Number(pos[1].toFixed(6)),
+              spd: Math.round(dyn.speedKmh),
+              hdg: 0,
+              km: Number(clampedNext.toFixed(3)),
+              cash: Number((fuelC + tollC).toFixed(2)),
+              fuel: Number(fuelC.toFixed(2)),
+              lit: Number((fuelC / Math.max(1, unitPrice)).toFixed(3)),
+              toll: Number(tollC.toFixed(2)),
+              grd: Number(gradePct.toFixed(1)),
+              gear: phys.gearLabel,
+              rpm: Math.round(phys.rpm || 0),
+              inst: Number(phys.instantUnitsPer100 || 0),
+              idle: dyn.speedKmh < 2.5,
+              tag: phys.activeTag || 'Akıcı'
+            });
+          }
+        }
+
         if (next >= itinerary.totalDistanceKm) {
           setIsSimulating(false);
           liveSpeedRef.current = 0;
@@ -1535,6 +1680,7 @@ export default function App() {
   }, [
     isNavigating,
     isSimulating,
+    isReplayMode,
     simSpeed,
     itinerary,
     activeVehicle.vehicleType,
@@ -1562,6 +1708,9 @@ export default function App() {
     78.4;
   routeElevationRef.current = routeElevation;
   gpsOdometerKmRef.current = gpsOdometerKm;
+  gpsAccruedFuelCostRef.current = gpsAccruedFuelCost;
+  gpsAccruedTollCostRef.current = gpsAccruedTollCost;
+  gpsAccruedLitersRef.current = gpsAccruedLiters;
 
   // CANLI ROTA DIŞI ANLIK YENİDEN ROTA ÇİZİMİ (Hızlı OSRM / Backend Yarışı + Valhalla Yedeği — Maliyet & Odometre SIFIRLANMAZ!)
   const triggerLiveReroute = useCallback(
@@ -2018,6 +2167,7 @@ export default function App() {
             : sampleGradeAtKm(routeElevationRef.current, gpsOdometerKmRef.current);
 
         // 2b. ÖNCE gerçek mesafe varsa hareket fiziğiyle yakıt & maliyet işle (speed:0 bildiren cihazlarda bile asla 0 ₺ olmaz!)
+        let latestPhysForLog = null;
         if (validMovedKm > 0) {
           const movementSpeedKmh = Math.max(kmh, Math.min(180, Math.round(odoImpliedKmh || 0)), 8);
           const physMove = computeLivePhysicsConsumption({
@@ -2030,6 +2180,7 @@ export default function App() {
             baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
             baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
           });
+          latestPhysForLog = physMove;
           const isTaxiMode = !isFreeDriveRef.current && curItin?.modeId === 'pure_taxi';
           const cr = isFreeDriveRef.current ? null : curItin?.continuousRate;
           const perKmRate = isTaxiMode
@@ -2039,9 +2190,11 @@ export default function App() {
           const deltaUnits = validMovedKm * (physMove.instantUnitsPer100 / 100);
           const nextOdo = Number((gpsOdometerKmRef.current + validMovedKm).toFixed(3));
           gpsOdometerKmRef.current = nextOdo;
+          gpsAccruedFuelCostRef.current = Number((gpsAccruedFuelCostRef.current + deltaCost).toFixed(3));
+          gpsAccruedLitersRef.current = Number((gpsAccruedLitersRef.current + deltaUnits).toFixed(4));
           setGpsOdometerKm(nextOdo);
-          setGpsAccruedFuelCost((prev) => Number((prev + deltaCost).toFixed(3)));
-          setGpsAccruedLiters((prev) => Number((prev + deltaUnits).toFixed(4)));
+          setGpsAccruedFuelCost(gpsAccruedFuelCostRef.current);
+          setGpsAccruedLiters(gpsAccruedLitersRef.current);
         } else if (prevFix && kmh < 2.5 && dtSec > 0 && dtSec <= 15) {
           // Rölanti bekleme yakıtı (trafikte dururken geçen süre)
           const physIdle = computeLivePhysicsConsumption({
@@ -2054,17 +2207,32 @@ export default function App() {
             baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
             baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
           });
+          latestPhysForLog = physIdle;
           idleSecondsRef.current += dtSec;
           setLiveIdleSeconds(Math.round(idleSecondsRef.current));
           const idleCost = physIdle.idleCostPerSec * dtSec;
           const idleUnits = (physIdle.idleUnitsPerHour / 3600) * dtSec;
           if (idleCost > 0) {
-            setGpsAccruedFuelCost((prev) => Number((prev + idleCost).toFixed(3)));
-            setGpsAccruedLiters((prev) => Number((prev + idleUnits).toFixed(4)));
+            gpsAccruedFuelCostRef.current = Number((gpsAccruedFuelCostRef.current + idleCost).toFixed(3));
+            gpsAccruedLitersRef.current = Number((gpsAccruedLitersRef.current + idleUnits).toFixed(4));
+            setGpsAccruedFuelCost(gpsAccruedFuelCostRef.current);
+            setGpsAccruedLiters(gpsAccruedLitersRef.current);
           }
+        } else {
+          latestPhysForLog = computeLivePhysicsConsumption({
+            speedKmh: kmh,
+            accelMs2,
+            gradePct: activeGrade,
+            stopAndGoIntensity: stopGoIntensity,
+            vehicle: effVeh,
+            fuelPrice: unitPrice,
+            baseCityCons: calcResultRef.current?.effCityCons || effVeh?.cityCons,
+            baseHighwayCons: calcResultRef.current?.effHwyCons || effVeh?.highwayCons
+          });
         }
 
         // 2c. Gerçek GPS konumundan gişe / köprü geçişlerini doğrudan yakala (rota dışından veya serbest sürüşte geçilse bile!)
+        let tollCrossedThisTick = false;
         const gates = liveTollGatesRef.current || [];
         const axle = activeAxleClassRef.current || 1;
         for (const gate of gates) {
@@ -2074,10 +2242,51 @@ export default function App() {
           if (dGateKm <= triggerRadiusKm) {
             const tollPrice = Number(gate.prices?.[axle] ?? gate.prices?.[1] ?? 0);
             if (tollPrice > 0) {
+              tollCrossedThisTick = true;
               gpsCrossedTollIdsRef.current.add(gate.id);
-              setGpsAccruedTollCost((prev) => Number((prev + tollPrice).toFixed(2)));
+              gpsAccruedTollCostRef.current = Number((gpsAccruedTollCostRef.current + tollPrice).toFixed(2));
+              setGpsAccruedTollCost(gpsAccruedTollCostRef.current);
               triggerCheckpointBanner(`${gate.name} Gişesi`, tollPrice);
             }
+          }
+        }
+
+        // 2d. GERÇEK GPS SÜRÜŞ LOGU KAYDI (Araç durduysa, hızlandıysa, gişeden geçtiyse birebir zaman damgalı log!)
+        recordedViaGpsRef.current = true;
+        const lastLogSample = tripLogSamplesRef.current[tripLogSamplesRef.current.length - 1];
+        const logNowMs = nowMs || Date.now();
+        const isIdleNow = kmh < 2.5;
+        const stateFlipped =
+          !lastLogSample ||
+          Boolean(lastLogSample.idle) !== isIdleNow ||
+          Math.abs((Number(lastLogSample.spd) || 0) - kmh) >= 12 ||
+          tollCrossedThisTick;
+        if (stateFlipped || logNowMs - (lastSampleLoggedMsRef.current || 0) >= 1400) {
+          lastSampleLoggedMsRef.current = logNowMs;
+          const startAnchor = tripStartMsRef.current || logNowMs;
+          const elapsedRealSec = Math.max(0, Number(((logNowMs - startAnchor) / 1000).toFixed(1)));
+          const fuelNow = Number(gpsAccruedFuelCostRef.current || 0);
+          const tollNow = Number(gpsAccruedTollCostRef.current || 0);
+          tripLogSamplesRef.current.push({
+            t: tripLogSamplesRef.current.length === 0 ? 0 : Math.max(elapsedRealSec, (lastLogSample?.t || 0) + 0.5),
+            lat: Number(latitude.toFixed(6)),
+            lng: Number(longitude.toFixed(6)),
+            spd: Math.round(kmh),
+            hdg: Math.round(resolvedHeading || 0),
+            km: Number(gpsOdometerKmRef.current.toFixed(3)),
+            cash: Number((fuelNow + tollNow).toFixed(2)),
+            fuel: Number(fuelNow.toFixed(2)),
+            lit: Number(gpsAccruedLitersRef.current.toFixed(3)),
+            toll: Number(tollNow.toFixed(2)),
+            grd: Number(activeGrade.toFixed(1)),
+            gear: latestPhysForLog?.gearLabel || (isIdleNow ? 'N' : '1.V'),
+            rpm: Math.round(latestPhysForLog?.rpm || 0),
+            inst: Number(latestPhysForLog?.instantUnitsPer100 || 0),
+            idle: isIdleNow,
+            tag: isIdleNow ? 'Durdu / Rölanti' : latestPhysForLog?.activeTag || 'Akıcı'
+          });
+          if (tripLogSamplesRef.current.length > 2400) {
+            tripLogSamplesRef.current = downsampleTelemetryLog(tripLogSamplesRef.current, 1200);
           }
         }
 
@@ -2506,11 +2715,20 @@ export default function App() {
 
   // SERBEST NAVİGASYON (Rota olmadan seçili araçla canlı GPS sürüş, anlık maliyet, gişe ve hız limiti!)
   const startFreeDriveNavigation = () => {
+    setReplaySession(null);
+    setIsReplayPlaying(false);
+    setReplayElapsedSec(0);
     setPickMode(null);
     setDroppedPin(null);
     setNavSourceMode('standard');
     setTripPlannedEstimate(null);
     gpsOdometerKmRef.current = 0;
+    gpsAccruedFuelCostRef.current = 0;
+    gpsAccruedTollCostRef.current = 0;
+    gpsAccruedLitersRef.current = 0;
+    tripLogSamplesRef.current = [];
+    lastSampleLoggedMsRef.current = 0;
+    recordedViaGpsRef.current = false;
     setGpsOdometerKm(0);
     setGpsAccruedFuelCost(0);
     setGpsAccruedTollCost(0);
@@ -2587,6 +2805,46 @@ export default function App() {
     }
   };
 
+  // DEFTER KAYITLI SEYAHATİ GERÇEK ZAMANLI YENİDEN OYNAT (1x Gerçek Süre + Hızlandırılabilir)
+  const startTripReplay = (trip) => {
+    if (!trip) return;
+    stopRealGpsTracking();
+    setIsSimulating(false);
+    setPickMode(null);
+    setDroppedPin(null);
+
+    const existingSamples =
+      Array.isArray(trip.telemetryLog) && trip.telemetryLog.length >= 2
+        ? trip.telemetryLog
+        : synthesizeFallbackReplaySamples(
+            trip,
+            effectiveActiveVehicle,
+            activeFuelUnitPriceRef.current || 78.4
+          );
+    const totalSec = Math.max(
+      10,
+      Number(existingSamples[existingSamples.length - 1]?.t) ||
+        Number(trip.durationSec) ||
+        Math.round((Number(trip.durationMin) || 3) * 60)
+    );
+
+    isFreeDriveRef.current = false;
+    isNavigatingRef.current = true;
+    setIsFreeDrive(false);
+    setIsRerouting(false);
+    setAutoFollow(true);
+    setReplaySession({ trip, samples: existingSamples, totalSec });
+    setReplayElapsedSec(0);
+    setReplaySpeed(1);
+    setIsReplayPlaying(true);
+    setIsNavigating(true);
+    setSidebarOpen(false);
+    showToast(
+      'ok',
+      `Seyahat kaydı oynatılıyor (${trip.from} → ${trip.to}) — gerçek zamanlı 1x hızda, isterseniz hızlandırabilirsiniz.`
+    );
+  };
+
   const startNavigation = (source = 'standard') => {
     const initPlannedCost =
       source === 'alternatif'
@@ -2597,6 +2855,9 @@ export default function App() {
         ? Number(activeSmartAlternative?.itinerary?.totalDistanceKm) || itinerary.totalDistanceKm
         : itinerary.totalDistanceKm;
 
+    setReplaySession(null);
+    setIsReplayPlaying(false);
+    setReplayElapsedSec(0);
     isFreeDriveRef.current = false;
     setIsFreeDrive(false);
     setFreeDriveStartMs(null);
@@ -2617,6 +2878,12 @@ export default function App() {
       toPoint: { ...toPoint }
     });
     gpsOdometerKmRef.current = 0;
+    gpsAccruedFuelCostRef.current = 0;
+    gpsAccruedTollCostRef.current = 0;
+    gpsAccruedLitersRef.current = 0;
+    tripLogSamplesRef.current = [];
+    lastSampleLoggedMsRef.current = 0;
+    recordedViaGpsRef.current = false;
     setGpsOdometerKm(0);
     setGpsAccruedFuelCost(0);
     setGpsAccruedTollCost(0);
@@ -2645,6 +2912,21 @@ export default function App() {
   };
 
   const stopNavigation = () => {
+    // Kayıt oynatma modundan çıkılıyorsa yeni özet oluşturmadan Deftere geri dön
+    if (replaySession) {
+      setReplaySession(null);
+      setIsReplayPlaying(false);
+      setReplayElapsedSec(0);
+      isNavigatingRef.current = false;
+      isFreeDriveRef.current = false;
+      setIsNavigating(false);
+      setIsFreeDrive(false);
+      setGarageInitialSubMode('trips');
+      setActiveTab('garage');
+      setSidebarOpen(true);
+      return;
+    }
+
     const wasFreeDrive = isFreeDrive;
     const driven = Number(effectiveDrivenKm) || 0;
     const actualCash = Number(effectiveLiveCashTotal) || 0;
@@ -2659,10 +2941,60 @@ export default function App() {
         ? Number(gpsAccruedLiters.toFixed(2))
         : Number((actualFuelCost / unitPrice).toFixed(2));
     const avgLPer100 = driven >= 0.2 && fuelLiters > 0 ? Number(((fuelLiters / driven) * 100).toFixed(2)) : 0;
-    const elapsedMin = tripStartMsRef.current
-      ? Math.max(1, Math.round((Date.now() - tripStartMsRef.current) / 60000))
-      : Math.max(1, Math.round((driven / 45) * 60));
-    const avgSpeedKmh = driven >= 0.2 ? Math.min(180, Math.round((driven / elapsedMin) * 60)) : Math.round(liveSpeedKmh || 0);
+    const rawSamples = tripLogSamplesRef.current || [];
+    const lastSampleSec = Number(rawSamples[rawSamples.length - 1]?.t) || 0;
+    const wallElapsedSec = tripStartMsRef.current
+      ? Math.max(1, Math.round((Date.now() - tripStartMsRef.current) / 1000))
+      : 0;
+    const elapsedSec =
+      recordedViaGpsRef.current
+        ? Math.max(1, wallElapsedSec, Math.round(lastSampleSec))
+        : lastSampleSec > 0
+        ? Math.round(lastSampleSec)
+        : wallElapsedSec > 0
+        ? wallElapsedSec
+        : Math.max(60, Math.round((driven / 45) * 3600));
+    const elapsedMin = Math.max(1, Math.round(elapsedSec / 60));
+    const avgSpeedKmh = driven >= 0.2 ? Math.min(180, Math.round((driven / Math.max(0.016, elapsedSec / 3600)))) : Math.round(liveSpeedKmh || 0);
+
+    const fromLabelSummary = wasFreeDrive
+      ? `Serbest Sürüş (${activeVehicle.nickname || activeVehicle.model})`
+      : tripPlannedEstimate?.from || `${fromPoint.district}, ${fromPoint.province}`;
+    const toLabelSummary = wasFreeDrive
+      ? roadHud?.roadName || 'Rota Olmadan Sürüş'
+      : tripPlannedEstimate?.to || `${toPoint.district}, ${toPoint.province}`;
+
+    const compressedLog = downsampleTelemetryLog(rawSamples, 420);
+    const logEvents = buildTelemetryEvents(compressedLog, {
+      from: fromLabelSummary,
+      to: toLabelSummary,
+      drivenKm: Number(driven.toFixed(1)),
+      actualCost: Math.round(actualCash)
+    });
+
+    // Serbest sürüşte de başlangıç ve bitiş koordinatlarını sakla ki "Rotayı Yeniden Kullan" çalışsın!
+    const derivedFromPoint = wasFreeDrive
+      ? compressedLog.length >= 2
+        ? {
+            province: fromPoint.province || 'Bursa',
+            district: fromPoint.district || 'Merkez',
+            neighborhood: 'GPS Kalkış',
+            lat: compressedLog[0].lat,
+            lng: compressedLog[0].lng
+          }
+        : null
+      : tripPlannedEstimate?.fromPoint || { ...fromPoint };
+    const derivedToPoint = wasFreeDrive
+      ? compressedLog.length >= 2
+        ? {
+            province: fromPoint.province || 'Bursa',
+            district: fromPoint.district || 'Merkez',
+            neighborhood: roadHud?.roadName || 'GPS Bitiş',
+            lat: compressedLog[compressedLog.length - 1].lat,
+            lng: compressedLog[compressedLog.length - 1].lng
+          }
+        : null
+      : tripPlannedEstimate?.toPoint || { ...toPoint };
 
     isNavigatingRef.current = false;
     isFreeDriveRef.current = false;
@@ -2674,20 +3006,17 @@ export default function App() {
     stopRealGpsTracking();
     setSidebarOpen(true);
 
-    if (driven >= (wasFreeDrive ? 0.05 : 0.3)) {
+    if (driven >= (wasFreeDrive ? 0.05 : 0.3) || compressedLog.length >= 2) {
       setTripSummaryModal({
         isFreeDrive: wasFreeDrive,
-        from: wasFreeDrive
-          ? `Serbest Sürüş (${activeVehicle.nickname || activeVehicle.model})`
-          : tripPlannedEstimate?.from || `${fromPoint.district}, ${fromPoint.province}`,
-        to: wasFreeDrive
-          ? roadHud?.roadName || 'Rota Olmadan Sürüş'
-          : tripPlannedEstimate?.to || `${toPoint.district}, ${toPoint.province}`,
-        fromPoint: wasFreeDrive ? null : tripPlannedEstimate?.fromPoint || { ...fromPoint },
-        toPoint: wasFreeDrive ? null : tripPlannedEstimate?.toPoint || { ...toPoint },
+        from: fromLabelSummary,
+        to: toLabelSummary,
+        fromPoint: derivedFromPoint,
+        toPoint: derivedToPoint,
         drivenKm: Number(driven.toFixed(1)),
         plannedKm: Number(plannedKm.toFixed(1)),
         durationMin: elapsedMin,
+        durationSec: elapsedSec,
         actualCost: Math.round(actualCash),
         plannedCost: wasFreeDrive ? Math.round(actualCash) : Math.round(plannedTotal),
         fuelCost: Math.round(actualFuelCost),
@@ -2698,7 +3027,10 @@ export default function App() {
         maxSpeedKmh: Math.max(avgSpeedKmh, Math.round(maxSpeedKmhRef.current || liveSpeedKmh || 0)),
         stopAndGoCount: stopAndGoCountRef.current || 0,
         idleSeconds: Math.round(idleSecondsRef.current || 0),
-        elevationGainM: routeElevation?.totalAscentM || 0
+        elevationGainM: routeElevation?.totalAscentM || 0,
+        recordedViaGps: Boolean(recordedViaGpsRef.current),
+        telemetryLog: compressedLog,
+        telemetryEvents: logEvents
       });
     }
   };
@@ -2722,6 +3054,7 @@ export default function App() {
       drivenKm: tripSummaryModal.drivenKm,
       plannedKm: tripSummaryModal.plannedKm,
       durationMin: tripSummaryModal.durationMin || 0,
+      durationSec: tripSummaryModal.durationSec || Math.round((tripSummaryModal.durationMin || 1) * 60),
       actualCost: tripSummaryModal.actualCost,
       plannedCost: tripSummaryModal.plannedCost,
       fuelCost: tripSummaryModal.fuelCost,
@@ -2733,6 +3066,9 @@ export default function App() {
       stopAndGoCount: tripSummaryModal.stopAndGoCount || 0,
       idleSeconds: tripSummaryModal.idleSeconds || 0,
       elevationGainM: tripSummaryModal.elevationGainM || 0,
+      recordedViaGps: Boolean(tripSummaryModal.recordedViaGps),
+      telemetryLog: Array.isArray(tripSummaryModal.telemetryLog) ? tripSummaryModal.telemetryLog : [],
+      telemetryEvents: Array.isArray(tripSummaryModal.telemetryEvents) ? tripSummaryModal.telemetryEvents : [],
       odometerAfterKm: nextOdo
     };
 
@@ -3004,8 +3340,11 @@ export default function App() {
         telemetry={telemetry}
         isNavigating={isNavigating}
         isFreeDrive={isFreeDrive}
+        isReplayMode={isReplayMode}
+        replayFrame={activeReplayFrame}
         gpsDrivenTrail={gpsDrivenTrail}
         showTrafficLayer={showTrafficLayer}
+        tomtomTrafficKey={tomtomTrafficKey}
         onToggleTrafficLayer={() => setShowTrafficLayer((v) => !v)}
         trafficReport={routeTrafficReport}
         currentKm={currentKm}
@@ -4067,7 +4406,8 @@ export default function App() {
                 onUpdateActiveVehicle={handleUpdateActiveVehicle}
                 onUpdateVehicle={handleUpdateVehicleById}
                 onDeleteVehicle={handleDeleteVehicle}
-                onReloadTripRoute={(trip) => {
+                onReplayTrip={startTripReplay}
+                onReloadTripRoute={async (trip) => {
                   if (trip?.fromPoint && trip?.toPoint) {
                     setFromPoint({ ...trip.fromPoint });
                     setToPoint({ ...trip.toPoint });
@@ -4076,6 +4416,23 @@ export default function App() {
                     setActiveTab('route');
                     setRoutePanelStage('details');
                     showToast('ok', 'Geçmiş yolculuk rotası tekrar yüklendi.');
+                    return;
+                  }
+                  const logPts = Array.isArray(trip?.telemetryLog) ? trip.telemetryLog : [];
+                  if (logPts.length >= 2) {
+                    const pStart = logPts[0];
+                    const pEnd = logPts[logPts.length - 1];
+                    const [locA, locB] = await Promise.all([
+                      reverseGeocodeAny(pStart.lat, pStart.lng),
+                      reverseGeocodeAny(pEnd.lat, pEnd.lng)
+                    ]);
+                    setFromPoint({ ...locA, lat: pStart.lat, lng: pStart.lng });
+                    setToPoint({ ...locB, lat: pEnd.lat, lng: pEnd.lng });
+                    setIsOriginEmpty(false);
+                    setIsDestinationEmpty(false);
+                    setActiveTab('route');
+                    setRoutePanelStage('details');
+                    showToast('ok', 'Kayıtlı GPS sürüşünün başlangıç ve bitiş rotası yüklendi.');
                   }
                 }}
               />
@@ -4169,6 +4526,71 @@ export default function App() {
                       minute: '2-digit'
                     })}
                   </span>
+                </div>
+
+                {/* GERÇEK CANLI TRAFİK AKIŞI KAYNAĞI (TomTom Canlı Trafik Katmanı vs Tahmini Model) */}
+                <div
+                  data-testid="live-traffic-source-card"
+                  className={`p-3 rounded-2xl border space-y-2 text-[10px] ${
+                    darkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-sky-400 flex items-center gap-1.5">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          tomtomTrafficKey ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                        }`}
+                      />
+                      Canlı Trafik Akışı:{' '}
+                      {tomtomTrafficKey ? 'TomTom Gerçek Canlı Aktif' : 'Saatlik Tahmin + GPS Hızınız'}
+                    </span>
+                    <a
+                      href="https://developer.tomtom.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[9.5px] font-bold text-cyan-400 hover:underline flex items-center gap-0.5 shrink-0"
+                    >
+                      Ücretsiz Key <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                  <p className="opacity-75 leading-relaxed">
+                    Google Maps &amp; Yandex trafik verisini milyonlarca telefondan topladığı kapalı ağdan alır (ücretsiz açık API sunmaz). Gerçek canlı yol trafiği için{' '}
+                    <b>TomTom</b> ücretsiz geliştirici anahtarı (günde 2.500 ücretsiz istek) girerseniz tüm Türkiye yolları haritada birebir canlı renklenir.
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={tomtomKeyDraft}
+                      onChange={(e) => setTomtomKeyDraft(e.target.value)}
+                      placeholder="TomTom API Key yapıştır (opsiyonel)..."
+                      className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl text-[11px] font-mono border outline-none ${
+                        darkMode ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = tomtomKeyDraft.trim();
+                        setTomtomTrafficKey(clean);
+                        try {
+                          if (clean) localStorage.setItem('yolparasi_tomtom_key', clean);
+                          else localStorage.removeItem('yolparasi_tomtom_key');
+                        } catch {
+                          // ignore
+                        }
+                        showToast(
+                          'ok',
+                          clean
+                            ? 'TomTom Gerçek Canlı Trafik katmanı haritada etkinleştirildi!'
+                            : 'TomTom anahtarı temizlendi — saatlik tahmin + canlı GPS hızına dönüldü.'
+                        );
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-black shrink-0"
+                    >
+                      {tomtomKeyDraft.trim() ? 'Aktifleştir' : 'Temizle'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* 5 BÜYÜK İL HIZLI SEÇİCİ SEKMELER */}
@@ -4588,31 +5010,50 @@ export default function App() {
         </aside>
       )}
 
-      {/* 3 & 4. YENİ PRO COCKPIT CANLI NAVİGASYON HUD (MANEVRA + YEŞİL ŞERİT TABELASI + LEVHALAR + HIZ LİMİTİ + ODOMETRE TAKSİMETRE + SERBEST SÜRÜŞ) */}
+      {/* 3 & 4. YENİ PRO COCKPIT CANLI NAVİGASYON HUD (4 MODLU HIZ/DEVİR + KAYIT OYNATMA + MANEVRA + ODOMETRE TAKSİMETRE + SERBEST SÜRÜŞ) */}
       {isNavigating && (
         <LiveNavigationHud
           isFreeDrive={isFreeDrive}
+          isReplayMode={isReplayMode}
+          replayTrip={replaySession?.trip || null}
+          replayFrame={activeReplayFrame}
+          isReplayPlaying={isReplayPlaying}
+          replaySpeed={replaySpeed}
+          onToggleReplayPlay={() => {
+            if (activeReplayFrame?.finished) {
+              setReplayElapsedSec(0);
+              setIsReplayPlaying(true);
+            } else {
+              setIsReplayPlaying((p) => !p);
+            }
+          }}
+          onChangeReplaySpeed={(val) => setReplaySpeed(val)}
+          onScrubReplaySec={(sec) => setReplayElapsedSec(Math.max(0, sec))}
+          onRestartReplay={() => {
+            setReplayElapsedSec(0);
+            setIsReplayPlaying(true);
+          }}
           isRerouting={isRerouting}
           activeVehicleName={activeVehicle.nickname || `${activeVehicle.brand} ${activeVehicle.model}`}
           freeDriveElapsedMin={freeDriveElapsedMin}
-          elapsedNavSec={elapsedNavSec}
+          elapsedNavSec={isReplayMode ? Math.round(activeReplayFrame?.t || 0) : elapsedNavSec}
           freeDrivePerKmRate={activeVehicleRates.avgPerKm}
           trafficReport={routeTrafficReport}
           trafficAhead={trafficAheadAlert}
           showTrafficLayer={showTrafficLayer}
-          physicsTelemetry={livePhysicsTelemetry}
+          physicsTelemetry={isReplayMode ? replayPhysicsTelemetry : livePhysicsTelemetry}
           bannerStep={bannerStep}
           nextAfterNextStep={nextAfterNextStep}
           distanceToNextEventKm={telemetry.distanceToNextEventKm}
           roadHud={roadHud}
-          liveSpeedKmh={liveSpeedKmh}
-          liveCashTotal={effectiveLiveCashTotal}
-          liveFuelCost={effectiveLiveFuelCost}
-          liveFuelUnits={effectiveLiveFuelUnits}
+          liveSpeedKmh={isReplayMode ? activeReplayFrame?.spd || 0 : liveSpeedKmh}
+          liveCashTotal={isReplayMode ? activeReplayFrame?.cash || 0 : effectiveLiveCashTotal}
+          liveFuelCost={isReplayMode ? activeReplayFrame?.fuel || 0 : effectiveLiveFuelCost}
+          liveFuelUnits={isReplayMode ? activeReplayFrame?.lit || 0 : effectiveLiveFuelUnits}
           fuelUnitSymbol={activeFuelUnitSymbol}
-          liveTollAndOtherCost={effectiveLiveTollAndOtherCost}
+          liveTollAndOtherCost={isReplayMode ? activeReplayFrame?.toll || 0 : effectiveLiveTollAndOtherCost}
           plannedEstimateCost={lockedPlannedCost}
-          effectiveDrivenKm={effectiveDrivenKm}
+          effectiveDrivenKm={isReplayMode ? activeReplayFrame?.km || 0 : effectiveDrivenKm}
           remainingKm={telemetry.remainingKm}
           remainingMin={effectiveRemainingMin}
           progressPct={effectiveProgressPct}
