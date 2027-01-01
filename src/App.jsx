@@ -73,6 +73,7 @@ import {
 import {
   calculateHaversineKm,
   calculateMultimodalRoute,
+  computeVehicleTireAndOwnership,
   detectTollsFromPolyline,
   getFallbackTollsForPair
 } from './utils/routeCalculator';
@@ -1180,6 +1181,26 @@ export default function App() {
     : (Number(telemetry.liveTollAndFerryCost) || 0) +
       (Number(telemetry.liveTicketCost) || 0) +
       (Number(telemetry.liveParkingCost) || 0);
+  const [includeWearInLiveNav, setIncludeWearInLiveNav] = useState(false);
+  const activeVehicleOwnership = useMemo(
+    () => computeVehicleTireAndOwnership(activeVehicle),
+    [activeVehicle]
+  );
+  const liveWearBreakdown = useMemo(() => {
+    const km = Math.max(0, Number(effectiveDrivenKm) || 0);
+    const tire = Number((km * activeVehicleOwnership.tirePerKm).toFixed(2));
+    const maint = Number((km * activeVehicleOwnership.maintPerKm).toFixed(2));
+    const dep = Number((km * activeVehicleOwnership.depPerKm).toFixed(2));
+    const total = Number((tire + maint + dep).toFixed(2));
+    return {
+      tire,
+      maint,
+      dep,
+      total,
+      perKm: activeVehicleOwnership.totalPerKm
+    };
+  }, [effectiveDrivenKm, activeVehicleOwnership]);
+
   const effectiveLiveCashTotal = Number((effectiveLiveFuelCost + effectiveLiveTollAndOtherCost).toFixed(2));
   const effectiveProgressPct = isFreeDrive
     ? 100
@@ -3025,6 +3046,11 @@ export default function App() {
     stopRealGpsTracking();
     setSidebarOpen(true);
 
+    const tripTireWear = Number((driven * activeVehicleOwnership.tirePerKm).toFixed(2));
+    const tripMaintWear = Number((driven * activeVehicleOwnership.maintPerKm).toFixed(2));
+    const tripDepWear = Number((driven * activeVehicleOwnership.depPerKm).toFixed(2));
+    const tripTotalWear = Number((tripTireWear + tripMaintWear + tripDepWear).toFixed(2));
+
     if (driven >= (wasFreeDrive ? 0.05 : 0.3) || compressedLog.length >= 2) {
       setTripSummaryModal({
         isFreeDrive: wasFreeDrive,
@@ -3040,6 +3066,11 @@ export default function App() {
         plannedCost: wasFreeDrive ? Math.round(actualCash) : Math.round(plannedTotal),
         fuelCost: Math.round(actualFuelCost),
         tollCost: Math.round(Number(effectiveLiveTollAndOtherCost) || 0),
+        tireWearCost: tripTireWear,
+        maintWearCost: tripMaintWear,
+        depWearCost: tripDepWear,
+        totalWearCost: tripTotalWear,
+        wearPerKm: activeVehicleOwnership.totalPerKm,
         fuelLiters,
         avgLPer100,
         avgSpeedKmh,
@@ -3078,6 +3109,10 @@ export default function App() {
       plannedCost: tripSummaryModal.plannedCost,
       fuelCost: tripSummaryModal.fuelCost,
       tollCost: tripSummaryModal.tollCost,
+      tireWearCost: Number(tripSummaryModal.tireWearCost) || 0,
+      maintWearCost: Number(tripSummaryModal.maintWearCost) || 0,
+      depWearCost: Number(tripSummaryModal.depWearCost) || 0,
+      totalWearCost: Number(tripSummaryModal.totalWearCost) || 0,
       fuelLiters: tripSummaryModal.fuelLiters || 0,
       avgLPer100: tripSummaryModal.avgLPer100 || 0,
       avgSpeedKmh: tripSummaryModal.avgSpeedKmh || 0,
@@ -4254,9 +4289,18 @@ export default function App() {
                           <span className="px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-400">
                             Gişe {calculationResult.totalTollCost.toLocaleString('tr-TR')} ₺
                           </span>
-                          <span className="px-2 py-0.5 rounded-lg bg-sky-500/10 text-sky-400">
-                            Lastik+Bakım +{activeOption.ownershipCost.toLocaleString('tr-TR')} ₺
+                          <span
+                            data-testid="route-wear-breakdown-badge"
+                            className="px-2 py-0.5 rounded-lg bg-sky-500/10 text-sky-400"
+                            title={`Garajım (${calculationResult.ownership.totalPerKm.toFixed(2)} ₺/km) · Yıpranma Dahil Toplam: ${activeOption.generalizedCost.toLocaleString('tr-TR')} ₺`}
+                          >
+                            Lastik {calculationResult.routeTireCost.toLocaleString('tr-TR')} ₺ · Bakım {calculationResult.routeMaintCost.toLocaleString('tr-TR')} ₺ · Eskime {calculationResult.routeDepCost.toLocaleString('tr-TR')} ₺
                           </span>
+                          {activeOption.ownershipCost > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg bg-violet-500/15 text-violet-300">
+                              Yıpranma Dahil: {activeOption.generalizedCost.toLocaleString('tr-TR')} ₺
+                            </span>
+                          )}
                           {activeVehicle.cargoTons > 0 && (
                             <span className="px-2 py-0.5 rounded-lg bg-orange-500/15 text-orange-400 flex items-center gap-1">
                               <Weight className="w-3 h-3" /> {activeVehicle.cargoTons}t · {Math.round(activeOption.totalCost / activeVehicle.cargoTons).toLocaleString('tr-TR')} ₺/ton
@@ -5073,6 +5117,9 @@ export default function App() {
           fuelUnitSymbol={activeFuelUnitSymbol}
           liveTollAndOtherCost={isReplayMode ? activeReplayFrame?.toll || 0 : effectiveLiveTollAndOtherCost}
           liveParkingCost={isFreeDrive || isReplayMode ? 0 : Number(telemetry.liveParkingCost) || 0}
+          liveWearBreakdown={isReplayMode ? null : liveWearBreakdown}
+          includeWearInTotal={includeWearInLiveNav}
+          onToggleIncludeWear={() => setIncludeWearInLiveNav((v) => !v)}
           plannedEstimateCost={lockedPlannedCost}
           effectiveDrivenKm={isReplayMode ? activeReplayFrame?.km || 0 : effectiveDrivenKm}
           remainingKm={telemetry.remainingKm}
@@ -5201,6 +5248,35 @@ export default function App() {
               </div>
             </div>
 
+            {Number(tripSummaryModal.totalWearCost) > 0 && (
+              <div className="p-2.5 rounded-2xl bg-sky-500/10 border border-sky-500/30 space-y-1.5 text-[10px]">
+                <div className="flex items-center justify-between font-black text-sky-300">
+                  <span>Garajım Yıpranma Payı ({Number(tripSummaryModal.wearPerKm || 0).toFixed(2)} ₺/km)</span>
+                  <span className="tabular-nums">+{Number(tripSummaryModal.totalWearCost).toLocaleString('tr-TR')} ₺</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="p-1.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[9px] opacity-65">Lastik</div>
+                    <div className="font-black text-amber-300 tabular-nums">{Number(tripSummaryModal.tireWearCost || 0).toLocaleString('tr-TR')} ₺</div>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[9px] opacity-65">Yağ &amp; Bakım</div>
+                    <div className="font-black text-sky-300 tabular-nums">{Number(tripSummaryModal.maintWearCost || 0).toLocaleString('tr-TR')} ₺</div>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[9px] opacity-65">Araç Eskime</div>
+                    <div className="font-black text-violet-300 tabular-nums">{Number(tripSummaryModal.depWearCost || 0).toLocaleString('tr-TR')} ₺</div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[10.5px] font-black text-emerald-300 pt-1 border-t border-sky-500/20">
+                  <span>Yıpranma Dahil Tam Maliyet</span>
+                  <span className="tabular-nums">
+                    {(Number(tripSummaryModal.actualCost || 0) + Number(tripSummaryModal.totalWearCost || 0)).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} ₺
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="px-2.5 py-2 rounded-xl bg-violet-500/10 border border-violet-500/30 text-[10px] text-violet-200 leading-snug">
               <b>Kayıt Yeri:</b> <b>Aracım → Defter</b> (Geçmiş Yolculuklar: rota, tüketim, maliyet) ve <b>Bakım → Masraflar / Takvim</b> içine kalıcı olarak kaydedilir.
             </div>
@@ -5321,9 +5397,23 @@ export default function App() {
                 </div>
               )}
               {activeOption.ownershipCost > 0 && (
-                <div className="flex items-center justify-between text-[11px] text-sky-400">
-                  <span>Lastik + Bakım + Amortisman</span>
-                  <span>+{activeOption.ownershipCost.toLocaleString('tr-TR')} ₺</span>
+                <div className="pt-1.5 mt-1 border-t border-dashed border-slate-700 space-y-0.5 text-[11px] text-sky-300">
+                  <div className="flex items-center justify-between">
+                    <span>Lastik Eskimesi ({calculationResult.ownership.tirePerKm.toFixed(2)} ₺/km)</span>
+                    <span>+{calculationResult.routeTireCost.toLocaleString('tr-TR')} ₺</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Yağ &amp; Periyodik Bakım ({calculationResult.ownership.maintPerKm.toFixed(2)} ₺/km)</span>
+                    <span>+{calculationResult.routeMaintCost.toLocaleString('tr-TR')} ₺</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Araç Değer Kaybı / Eskime ({calculationResult.ownership.depPerKm.toFixed(2)} ₺/km)</span>
+                    <span>+{calculationResult.routeDepCost.toLocaleString('tr-TR')} ₺</span>
+                  </div>
+                  <div className="flex items-center justify-between font-black text-violet-300 pt-1">
+                    <span>YIPRANMA DAHİL TAM MALİYET</span>
+                    <span>{activeOption.generalizedCost.toLocaleString('tr-TR')} ₺</span>
+                  </div>
                 </div>
               )}
             </div>

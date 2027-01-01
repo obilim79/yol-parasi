@@ -458,6 +458,119 @@ export default function VehicleDrivvoPanel({
             </div>
           </div>
 
+          {/* YAĞ / PERİYODİK BAKIM & ARAÇ DEĞER KAYBI (ROTA & NAVİGASYON YIPRANMA KAYNAĞI) */}
+          {(() => {
+            const mCost = Number(vehicle.maintenanceCost) || 11500;
+            const mInterval = Math.max(3000, Number(vehicle.maintenanceIntervalKm) || 15000);
+            const mPerKm = Number((mCost / mInterval).toFixed(2));
+            const mktPrice = Number(vehicle.marketPrice) || 1400000;
+            const depPct = Number.isFinite(Number(vehicle.annualDepreciationPct))
+              ? Math.max(0, Math.min(35, Number(vehicle.annualDepreciationPct)))
+              : 8;
+            const annKm = Math.max(2000, Number(vehicle.annualKm) || 18000);
+            const dPerKm = Number(((mktPrice * (depPct / 100)) / annKm).toFixed(2));
+            const totalWearKm = Number((tireAging.costPerKm + mPerKm + dPerKm).toFixed(2));
+            return (
+              <div
+                data-testid="garage-wear-settings-card"
+                className={`p-3 rounded-2xl border space-y-2.5 ${cardCls}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-sky-400 flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5" /> Yağ/Bakım &amp; Araç Eskime Payı
+                  </span>
+                  <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-sky-500/15 text-sky-300 tabular-nums">
+                    Toplam {totalWearKm.toFixed(2)} ₺/km
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[10px]">
+                  <div>
+                    <label className="opacity-65 block mb-0.5">Yağ &amp; Periyodik Bakım (₺)</label>
+                    <input
+                      type="number"
+                      data-testid="garage-maint-cost-input"
+                      value={vehicle.maintenanceCost ?? 11500}
+                      onChange={(e) => onUpdateVehicle({ maintenanceCost: Number(e.target.value) || 0 })}
+                      className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-black tabular-nums border outline-none ${inputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="opacity-65 block mb-0.5">Bakım Aralığı (km)</label>
+                    <input
+                      type="number"
+                      data-testid="garage-maint-interval-input"
+                      value={vehicle.maintenanceIntervalKm ?? 15000}
+                      onChange={(e) =>
+                        onUpdateVehicle({ maintenanceIntervalKm: Math.max(3000, Number(e.target.value) || 15000) })
+                      }
+                      className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-black tabular-nums border outline-none ${inputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="opacity-65 block mb-0.5">Araç Piyasa Değeri (₺)</label>
+                    <input
+                      type="number"
+                      data-testid="garage-market-price-input"
+                      value={vehicle.marketPrice ?? 1400000}
+                      onChange={(e) => onUpdateVehicle({ marketPrice: Number(e.target.value) || 0 })}
+                      className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-black tabular-nums border outline-none ${inputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="opacity-65 block mb-0.5">Yıllık Eskime (%) / KM</label>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        max="35"
+                        step="0.5"
+                        data-testid="garage-dep-pct-input"
+                        value={vehicle.annualDepreciationPct ?? 8}
+                        onChange={(e) =>
+                          onUpdateVehicle({
+                            annualDepreciationPct: Math.max(0, Math.min(35, Number(e.target.value) || 0))
+                          })
+                        }
+                        className={`w-2/5 px-1.5 py-1.5 rounded-lg text-[11px] font-bold border outline-none ${inputCls}`}
+                        title="Yıllık araç değer kaybı (%)"
+                      />
+                      <input
+                        type="number"
+                        data-testid="garage-annual-km-input"
+                        value={vehicle.annualKm ?? 18000}
+                        onChange={(e) =>
+                          onUpdateVehicle({ annualKm: Math.max(2000, Number(e.target.value) || 18000) })
+                        }
+                        className={`w-3/5 px-1.5 py-1.5 rounded-lg text-[11px] font-bold border outline-none ${inputCls}`}
+                        title="Yıllık ortalama yapılan km"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 text-[10px] text-center">
+                  <div className={`p-1.5 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                    <span className="opacity-65 block text-[9px]">Lastik</span>
+                    <b className="tabular-nums text-amber-400">{tireAging.costPerKm.toFixed(2)} ₺/km</b>
+                  </div>
+                  <div className={`p-1.5 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                    <span className="opacity-65 block text-[9px]">Yağ &amp; Bakım</span>
+                    <b className="tabular-nums text-sky-400">{mPerKm.toFixed(2)} ₺/km</b>
+                  </div>
+                  <div className={`p-1.5 rounded-xl border ${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                    <span className="opacity-65 block text-[9px]">Araç Eskime</span>
+                    <b className="tabular-nums text-violet-400">{dPerKm.toFixed(2)} ₺/km</b>
+                  </div>
+                </div>
+
+                <div className="text-[9.5px] opacity-75 leading-snug">
+                  Buradaki lastik, yağ/bakım ve araç eskime değerleri <b>Rota tahmini</b>, <b>Canlı Navigasyon</b> ve <b>Yolculuk Özeti</b> hesabına bu araç için otomatik aktarılır.
+                </div>
+              </div>
+            );
+          })()}
+
           {/* KATEGORİ BAZLI HARCAMA DAĞILIMI (YAKIT ANALİZİ) */}
           <div className={`p-3 rounded-2xl border space-y-2 ${cardCls}`}>
             <div className="text-xs font-black flex items-center gap-1.5">

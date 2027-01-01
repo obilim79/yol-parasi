@@ -904,6 +904,14 @@ export default function GaragePanel({
                     <div className="flex items-center gap-2 flex-wrap text-[10px] opacity-80">
                       <span>Yakıt: <b>{trip.fuelCost || 0} ₺</b></span>
                       <span>Gişe: <b>{trip.tollCost || 0} ₺</b></span>
+                      {Number(trip.totalWearCost) > 0 && (
+                        <span
+                          className="text-sky-300"
+                          title={`Lastik: ${trip.tireWearCost || 0} ₺ · Yağ/Bakım: ${trip.maintWearCost || 0} ₺ · Araç Eskime: ${trip.depWearCost || 0} ₺`}
+                        >
+                          Yıpranma: <b>+{Number(trip.totalWearCost).toLocaleString('tr-TR')} ₺</b>
+                        </span>
+                      )}
                       {Number(trip.maxSpeedKmh) > 0 && <span>Maks: <b>{trip.maxSpeedKmh} km/s</b></span>}
                       {Number(trip.stopAndGoCount) > 0 && <span>Dur-Kalk: <b>{trip.stopAndGoCount}</b></span>}
                       {Number(trip.idleSeconds) >= 10 && (

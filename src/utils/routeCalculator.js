@@ -213,15 +213,27 @@ export function getIntercityCorridorData(fromCity, toCity, airKm) {
   };
 }
 
-export function computeVehicleTireAndOwnership(vehicle) {
+export function computeVehicleTireAndOwnership(vehicle = {}) {
   const safeCount = Math.max(2, Number(vehicle.tireCount) || 4);
   const cargoMult = 1 + Math.min(0.45, (Math.max(0, Number(vehicle.cargoTons) || 0) / Math.max(1, vehicle.maxPayloadTons || 1)) * 0.22);
-  const tireSetTotal = Math.round((Number(vehicle.tireUnitPrice) || 4000) * safeCount);
-  const tirePerKm = Number(((tireSetTotal / Math.max(5000, Number(vehicle.tireLifeKm) || 45000)) * cargoMult).toFixed(2));
-  const depPerKm = Number((((Number(vehicle.marketPrice) || 1400000) * 0.08) / Math.max(2000, Number(vehicle.annualKm) || 18000)).toFixed(2));
-  const maintPerKm = Number(((Number(vehicle.maintenanceCost) || 11500) / Math.max(5000, Number(vehicle.maintenanceIntervalKm) || 15000)).toFixed(2));
+  const garajTireTotal = Number(vehicle.tireInfo?.purchaseTotal);
+  const tireSetTotal =
+    Number.isFinite(garajTireTotal) && garajTireTotal > 0
+      ? Math.round(garajTireTotal)
+      : Math.round((Number(vehicle.tireUnitPrice) || 4000) * safeCount);
+  const garajTireLife = Number(vehicle.tireInfo?.lifeKm);
+  const tireLifeKm = Math.max(
+    5000,
+    Number.isFinite(garajTireLife) && garajTireLife > 0 ? garajTireLife : Number(vehicle.tireLifeKm) || 45000
+  );
+  const tirePerKm = Number(((tireSetTotal / tireLifeKm) * cargoMult).toFixed(2));
+  const depPct = Number.isFinite(Number(vehicle.annualDepreciationPct))
+    ? Math.max(0, Math.min(35, Number(vehicle.annualDepreciationPct)))
+    : 8;
+  const depPerKm = Number((((Number(vehicle.marketPrice) || 1400000) * (depPct / 100)) / Math.max(2000, Number(vehicle.annualKm) || 18000)).toFixed(2));
+  const maintPerKm = Number(((Number(vehicle.maintenanceCost) || 11500) / Math.max(3000, Number(vehicle.maintenanceIntervalKm) || 15000)).toFixed(2));
   const totalPerKm = Number((depPerKm + tirePerKm + maintPerKm).toFixed(2));
-  return { tireCount: safeCount, tireSetTotal, tirePerKm, depPerKm, maintPerKm, totalPerKm };
+  return { tireCount: safeCount, tireSetTotal, tireLifeKm, tirePerKm, depPerKm, maintPerKm, totalPerKm };
 }
 
 export function calculateMultimodalRoute({
@@ -291,7 +303,9 @@ export function calculateMultimodalRoute({
   const cargoFuelExtraCost = Math.round(cargoExtraFuelUnits * unitPrice);
 
   const ownership = computeVehicleTireAndOwnership(vehicle);
-  const routeTireCost = Math.round(totalRawKm * tripMult * ownership.tirePerKm);
+  const routeTireCost = Number((totalRawKm * tripMult * ownership.tirePerKm).toFixed(2));
+  const routeMaintCost = Number((totalRawKm * tripMult * ownership.maintPerKm).toFixed(2));
+  const routeDepCost = Number((totalRawKm * tripMult * ownership.depPerKm).toFixed(2));
   const axleClass = Number(vehicle.axleClass) || 1;
 
   const applyTollOverride = (t) => ({
@@ -551,6 +565,8 @@ export function calculateMultimodalRoute({
     cargoExtraFuelUnits,
     cargoFuelExtraCost,
     routeTireCost,
+    routeMaintCost,
+    routeDepCost,
     cargoTons: safeCargoTons,
     ownership,
     highwayTollsSingle,

@@ -292,6 +292,9 @@ export default function LiveNavigationHud({
   fuelUnitSymbol = 'L',
   liveTollAndOtherCost,
   liveParkingCost = 0,
+  liveWearBreakdown = null,
+  includeWearInTotal = false,
+  onToggleIncludeWear,
   plannedEstimateCost,
   effectiveDrivenKm,
   remainingKm,
@@ -853,7 +856,7 @@ export default function LiveNavigationHud({
                   className="inline-flex items-baseline gap-1 whitespace-nowrap text-[22px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
                 >
                   <span>
-                    {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                    {((Number(liveCashTotal) || 0) + (includeWearInTotal ? Number(liveWearBreakdown?.total) || 0 : 0)).toLocaleString('tr-TR', {
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2
                     })}
@@ -874,6 +877,22 @@ export default function LiveNavigationHud({
                     <span className="text-amber-300 whitespace-nowrap">
                       Gişe: <b>{Math.round(Number(liveTollAndOtherCost) || 0)} ₺</b>
                     </span>
+                  )}
+                  {liveWearBreakdown && liveWearBreakdown.perKm > 0 && (
+                    <button
+                      type="button"
+                      data-testid="live-wear-toggle-btn"
+                      onClick={onToggleIncludeWear}
+                      title={`Garajım Yıpranma (${liveWearBreakdown.perKm.toFixed(2)} ₺/km) · Lastik: ${liveWearBreakdown.tire.toFixed(2)} ₺ · Yağ/Bakım: ${liveWearBreakdown.maint.toFixed(2)} ₺ · Araç Eskime: ${liveWearBreakdown.dep.toFixed(2)} ₺ — Toplama eklemek için dokun`}
+                      className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[9px] font-black tabular-nums transition whitespace-nowrap ${
+                        includeWearInTotal
+                          ? 'bg-sky-500/25 border-sky-400/70 text-sky-200'
+                          : 'bg-slate-800/80 border-slate-700 text-sky-300 hover:border-sky-400/60'
+                      }`}
+                    >
+                      {includeWearInTotal ? '✓ Yıpranma:' : '+Yıpranma:'}{' '}
+                      {liveWearBreakdown.total.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                    </button>
                   )}
                   <button
                     type="button"
@@ -978,7 +997,7 @@ export default function LiveNavigationHud({
                     className="inline-flex items-baseline gap-1 whitespace-nowrap text-[21px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
                   >
                     <span>
-                      {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
+                      {((Number(liveCashTotal) || 0) + (includeWearInTotal ? Number(liveWearBreakdown?.total) || 0 : 0)).toLocaleString('tr-TR', {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2
                       })}
@@ -986,7 +1005,9 @@ export default function LiveNavigationHud({
                     <span className="text-base sm:text-2xl">₺</span>
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] sm:text-[10.5px] font-bold leading-tight">
-                    <span className="text-slate-300 whitespace-nowrap">Gerçekleşen</span>
+                    <span className="text-slate-300 whitespace-nowrap">
+                      {includeWearInTotal ? 'Tam Maliyet' : 'Gerçekleşen'}
+                    </span>
                     <span className="text-slate-400 whitespace-nowrap">
                       Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
                     </span>
@@ -1004,6 +1025,22 @@ export default function LiveNavigationHud({
                         >
                           · {formatDistTr(Number(effectiveDrivenKm) || 0)}
                         </span>
+                        {liveWearBreakdown && liveWearBreakdown.perKm > 0 && (
+                          <button
+                            type="button"
+                            data-testid="live-wear-toggle-btn"
+                            onClick={onToggleIncludeWear}
+                            title={`Garajım Yıpranma (${liveWearBreakdown.perKm.toFixed(2)} ₺/km) · Lastik: ${liveWearBreakdown.tire.toFixed(2)} ₺ · Yağ/Bakım: ${liveWearBreakdown.maint.toFixed(2)} ₺ · Araç Eskime: ${liveWearBreakdown.dep.toFixed(2)} ₺ — Toplama eklemek için dokun`}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[9px] font-black tabular-nums transition whitespace-nowrap ${
+                              includeWearInTotal
+                                ? 'bg-sky-500/25 border-sky-400/70 text-sky-200'
+                                : 'bg-slate-800/80 border-slate-700 text-sky-300'
+                            }`}
+                          >
+                            {includeWearInTotal ? '✓ Yıp:' : '+Yıp:'}{' '}
+                            {liveWearBreakdown.total.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺
+                          </button>
+                        )}
                         {Number(liveParkingCost) > 0 && (
                           <span className="text-sky-300 font-black tabular-nums whitespace-nowrap">
                             · Otopark: +{Math.round(Number(liveParkingCost)).toLocaleString('tr-TR')} ₺
@@ -1079,22 +1116,22 @@ export default function LiveNavigationHud({
               {/* Simülasyon Kontrolleri: Yalnızca Gerçek GPS KAPALIYKEN görünür (Hiçbir özellik kaldırılmaz!) */}
               {!isRealGpsTracking && (
                 <div className="pt-1.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
+                  <div className="flex flex-wrap items-center gap-1 text-[9.5px] sm:text-[10.5px] font-bold">
                     <span
                       data-testid="live-fuel-amount-badge"
-                      className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap"
+                      className="px-1.5 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap"
                     >
                       Yakıt:{' '}
                       <b className="text-emerald-400">
                         {Math.round(Number(liveFuelCost) || 0).toLocaleString('tr-TR')} ₺
                       </b>
-                      <span className="text-slate-500 mx-1">·</span>
+                      <span className="text-slate-500 mx-0.5">·</span>
                       <b className="text-amber-300">
                         {formattedFuelUnits} {fuelUnitSymbol}
                       </b>
                     </span>
-                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap">
-                      Gişe/Bilet:{' '}
+                    <span className="px-1.5 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap">
+                      Gişe:{' '}
                       <b className="text-amber-400">
                         {Math.round(
                           Math.max(0, (Number(liveTollAndOtherCost) || 0) - (Number(liveParkingCost) || 0))
@@ -1103,15 +1140,33 @@ export default function LiveNavigationHud({
                       </b>
                     </span>
                     {Number(liveParkingCost) > 0 && (
-                      <span className="px-2 py-0.5 rounded-lg bg-sky-950/90 border border-sky-700/70 tabular-nums whitespace-nowrap text-sky-200">
-                        Otopark:{' '}
+                      <span className="px-1.5 py-0.5 rounded-lg bg-sky-950/90 border border-sky-700/70 tabular-nums whitespace-nowrap text-sky-200">
+                        Park:{' '}
                         <b className="text-sky-300">
                           {Math.round(Number(liveParkingCost)).toLocaleString('tr-TR')} ₺
                         </b>
                       </span>
                     )}
-                    <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300 whitespace-nowrap">
-                      Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
+                    {liveWearBreakdown && liveWearBreakdown.perKm > 0 && (
+                      <button
+                        type="button"
+                        data-testid="live-wear-toggle-btn"
+                        onClick={onToggleIncludeWear}
+                        title={`Garajım Yıpranma (${liveWearBreakdown.perKm.toFixed(2)} ₺/km) · Lastik: ${liveWearBreakdown.tire.toFixed(2)} ₺ · Yağ/Bakım: ${liveWearBreakdown.maint.toFixed(2)} ₺ · Araç Eskime: ${liveWearBreakdown.dep.toFixed(2)} ₺ — Toplama eklemek için dokun`}
+                        className={`px-1.5 py-0.5 rounded-lg border tabular-nums whitespace-nowrap transition ${
+                          includeWearInTotal
+                            ? 'bg-sky-500/25 border-sky-400/70 text-sky-200'
+                            : 'bg-slate-900/90 border-slate-800 text-sky-300 hover:border-sky-400/60'
+                        }`}
+                      >
+                        {includeWearInTotal ? '✓ Yıp:' : 'Yıp:'}{' '}
+                        <b>
+                          +{liveWearBreakdown.total.toLocaleString('tr-TR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ₺
+                        </b>
+                      </button>
+                    )}
+                    <span className="px-1.5 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300 whitespace-nowrap">
+                      {formatDistTr(Number(effectiveDrivenKm) || 0)}
                     </span>
                   </div>
 
