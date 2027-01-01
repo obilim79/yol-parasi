@@ -366,7 +366,7 @@ export default function App() {
   const [selectedModeId, setSelectedModeId] = useState('car_highway');
   const [isRoundTrip, setIsRoundTrip] = useState(false);
   const [trafficLevel, setTrafficLevel] = useState('normal');
-  const [parkingHours, setParkingHours] = useState(2);
+  const [parkingHours, setParkingHours] = useState(0);
   const [passengers, setPassengers] = useState(1);
   const [selectedSmartAltId, setSelectedSmartAltId] = useState('bus_metro_transfer');
   const [departureTime, setDepartureTime] = useState(() => getCurrentClockHHMM());
@@ -513,6 +513,7 @@ export default function App() {
   const itineraryRef = useRef(null);
   const prevGpsFixRef = useRef(null);
   const prevOdoFixRef = useRef(null);
+  const lastValidHeadingRef = useRef(0);
   const gpsOdometerKmRef = useRef(0);
   const gpsAccruedFuelCostRef = useRef(0);
   const gpsAccruedTollCostRef = useRef(0);
@@ -1645,12 +1646,23 @@ export default function App() {
               (Number(snapState.liveTollAndFerryCost) || 0) +
               (Number(snapState.liveTicketCost) || 0) +
               (Number(snapState.liveParkingCost) || 0);
+            const remForHdg = Array.isArray(snapState.remainingPolyline) ? snapState.remainingPolyline : [];
+            const aheadPt = remForHdg[Math.min(remForHdg.length - 1, 2)] || remForHdg[1];
+            let simHdg = tripLogSamplesRef.current[tripLogSamplesRef.current.length - 1]?.hdg || 0;
+            if (aheadPt && (Math.abs(aheadPt[0] - pos[0]) > 1e-6 || Math.abs(aheadPt[1] - pos[1]) > 1e-6)) {
+              const toRad = (d) => (d * Math.PI) / 180;
+              const y = Math.sin(toRad(aheadPt[1] - pos[1])) * Math.cos(toRad(aheadPt[0]));
+              const x =
+                Math.cos(toRad(pos[0])) * Math.sin(toRad(aheadPt[0])) -
+                Math.sin(toRad(pos[0])) * Math.cos(toRad(aheadPt[0])) * Math.cos(toRad(aheadPt[1] - pos[1]));
+              simHdg = Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+            }
             tripLogSamplesRef.current.push({
               t: Number((tripLogSamplesRef.current.length === 0 ? 0 : lastLoggedT + stepDt).toFixed(1)),
               lat: Number(pos[0].toFixed(6)),
               lng: Number(pos[1].toFixed(6)),
               spd: Math.round(dyn.speedKmh),
-              hdg: 0,
+              hdg: simHdg,
               km: Number(clampedNext.toFixed(3)),
               cash: Number((fuelC + tollC).toFixed(2)),
               fuel: Number(fuelC.toFixed(2)),
@@ -2133,6 +2145,13 @@ export default function App() {
         if (kmh === null) kmh = 0;
         if (kmh > maxSpeedKmhRef.current) maxSpeedKmhRef.current = kmh;
 
+        if (Number.isFinite(resolvedHeading)) {
+          lastValidHeadingRef.current = resolvedHeading;
+        }
+        const effectiveGpsHeading = Number.isFinite(resolvedHeading)
+          ? resolvedHeading
+          : lastValidHeadingRef.current;
+
         prevGpsFixRef.current = { lat: latitude, lng: longitude, ts: nowMs, speedKmh: kmh };
         liveSpeedRef.current = kmh;
         setLiveSpeedKmh(kmh);
@@ -2272,7 +2291,7 @@ export default function App() {
             lat: Number(latitude.toFixed(6)),
             lng: Number(longitude.toFixed(6)),
             spd: Math.round(kmh),
-            hdg: Math.round(resolvedHeading || 0),
+            hdg: Math.round(effectiveGpsHeading || 0),
             km: Number(gpsOdometerKmRef.current.toFixed(3)),
             cash: Number((fuelNow + tollNow).toFixed(2)),
             fuel: Number(fuelNow.toFixed(2)),
@@ -4150,6 +4169,7 @@ export default function App() {
                     }`}
                   >
                     <option value={0}>Park: 0 sa</option>
+                    <option value={1}>Park: 1 sa</option>
                     <option value={2}>Park: 2 sa</option>
                     <option value={4}>Park: 4 sa</option>
                     <option value={8}>Park: 8 sa</option>
@@ -5052,6 +5072,7 @@ export default function App() {
           liveFuelUnits={isReplayMode ? activeReplayFrame?.lit || 0 : effectiveLiveFuelUnits}
           fuelUnitSymbol={activeFuelUnitSymbol}
           liveTollAndOtherCost={isReplayMode ? activeReplayFrame?.toll || 0 : effectiveLiveTollAndOtherCost}
+          liveParkingCost={isFreeDrive || isReplayMode ? 0 : Number(telemetry.liveParkingCost) || 0}
           plannedEstimateCost={lockedPlannedCost}
           effectiveDrivenKm={isReplayMode ? activeReplayFrame?.km || 0 : effectiveDrivenKm}
           remainingKm={telemetry.remainingKm}

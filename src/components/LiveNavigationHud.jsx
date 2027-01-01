@@ -291,6 +291,7 @@ export default function LiveNavigationHud({
   liveFuelUnits = 0,
   fuelUnitSymbol = 'L',
   liveTollAndOtherCost,
+  liveParkingCost = 0,
   plannedEstimateCost,
   effectiveDrivenKm,
   remainingKm,
@@ -1003,6 +1004,11 @@ export default function LiveNavigationHud({
                         >
                           · {formatDistTr(Number(effectiveDrivenKm) || 0)}
                         </span>
+                        {Number(liveParkingCost) > 0 && (
+                          <span className="text-sky-300 font-black tabular-nums whitespace-nowrap">
+                            · Otopark: +{Math.round(Number(liveParkingCost)).toLocaleString('tr-TR')} ₺
+                          </span>
+                        )}
                         <button
                           type="button"
                           data-testid="live-gps-status-btn"
@@ -1090,9 +1096,20 @@ export default function LiveNavigationHud({
                     <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums whitespace-nowrap">
                       Gişe/Bilet:{' '}
                       <b className="text-amber-400">
-                        {Math.round(Number(liveTollAndOtherCost) || 0).toLocaleString('tr-TR')} ₺
+                        {Math.round(
+                          Math.max(0, (Number(liveTollAndOtherCost) || 0) - (Number(liveParkingCost) || 0))
+                        ).toLocaleString('tr-TR')}{' '}
+                        ₺
                       </b>
                     </span>
+                    {Number(liveParkingCost) > 0 && (
+                      <span className="px-2 py-0.5 rounded-lg bg-sky-950/90 border border-sky-700/70 tabular-nums whitespace-nowrap text-sky-200">
+                        Otopark:{' '}
+                        <b className="text-sky-300">
+                          {Math.round(Number(liveParkingCost)).toLocaleString('tr-TR')} ₺
+                        </b>
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded-lg bg-slate-900/90 border border-slate-800 tabular-nums text-orange-300 whitespace-nowrap">
                       Gidilen: {formatDistTr(Number(effectiveDrivenKm) || 0)}
                     </span>

@@ -237,7 +237,7 @@ export function calculateMultimodalRoute({
   tollOverrides = {},
   isRoundTrip = false,
   trafficLevel = 'normal',
-  parkingHours = 2,
+  parkingHours = 0,
   passengers = 1
 }) {
   const fromCity = fromPoint.province;

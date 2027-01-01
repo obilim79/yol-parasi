@@ -139,7 +139,73 @@ function computeBearingLocal(lat1, lng1, lat2, lng2) {
   const x =
     Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
     Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
-  return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+  return Number((((Math.atan2(y, x) * 180) / Math.PI + 360) % 360).toFixed(1));
+}
+
+function approxDistMeters(lat1, lng1, lat2, lng2) {
+  const dLat = (lat2 - lat1) * 111320;
+  const dLng = (lng2 - lng1) * 111320 * Math.max(0.2, Math.cos(((lat1 + lat2) * Math.PI) / 360));
+  return Math.hypot(dLat, dLng);
+}
+
+// Kayıtlı GPS koordinat dizisinden ileri (~15m) veya varışta geriye (~15m) bakarak gerçek yol açısını (0–360°) çıkarır.
+// Eski kayıtlarda hdg:0 yazılmış olsa bile araç hem 2D hem 3D modda asla yan gitmez!
+function resolveReplayPathBearing(samples, idx, curLat, curLng, fallbackHdg = 0) {
+  if (!Array.isArray(samples) || samples.length < 2) return fallbackHdg;
+
+  const findAheadTarget = (minMeters) => {
+    let accM = 0;
+    let prevLat = curLat;
+    let prevLng = curLng;
+    for (let i = idx + 1; i < samples.length; i++) {
+      const s = samples[i];
+      if (!Number.isFinite(s?.lat) || !Number.isFinite(s?.lng)) continue;
+      const segM = approxDistMeters(prevLat, prevLng, s.lat, s.lng);
+      if (accM + segM >= minMeters && segM > 0.1) {
+        const need = Math.max(0, minMeters - accM);
+        const f = Math.min(1, need / segM);
+        return [prevLat + (s.lat - prevLat) * f, prevLng + (s.lng - prevLng) * f];
+      }
+      accM += segM;
+      prevLat = s.lat;
+      prevLng = s.lng;
+    }
+    return null;
+  };
+
+  const findBehindOrigin = (minMeters) => {
+    let accM = 0;
+    let prevLat = curLat;
+    let prevLng = curLng;
+    for (let i = idx; i >= 0; i--) {
+      const s = samples[i];
+      if (!Number.isFinite(s?.lat) || !Number.isFinite(s?.lng)) continue;
+      const segM = approxDistMeters(prevLat, prevLng, s.lat, s.lng);
+      if (accM + segM >= minMeters && segM > 0.1) {
+        const need = Math.max(0, minMeters - accM);
+        const f = Math.min(1, need / segM);
+        return [prevLat + (s.lat - prevLat) * f, prevLng + (s.lng - prevLng) * f];
+      }
+      accM += segM;
+      prevLat = s.lat;
+      prevLng = s.lng;
+    }
+    return null;
+  };
+
+  const ahead15 = findAheadTarget(15);
+  if (ahead15) return computeBearingLocal(curLat, curLng, ahead15[0], ahead15[1]);
+
+  const behind15 = findBehindOrigin(15);
+  if (behind15) return computeBearingLocal(behind15[0], behind15[1], curLat, curLng);
+
+  const ahead3 = findAheadTarget(3);
+  if (ahead3) return computeBearingLocal(curLat, curLng, ahead3[0], ahead3[1]);
+
+  const behind3 = findBehindOrigin(3);
+  if (behind3) return computeBearingLocal(behind3[0], behind3[1], curLat, curLng);
+
+  return fallbackHdg;
 }
 
 // Eski kayıtlar (telemetryLog olmayanlar) için kayıtlı özet verisinden gerçekçi zamanlı oynatma dizisi oluştur
@@ -293,7 +359,8 @@ export function sampleReplayFrameAtTime(samples = [], elapsedSec = 0) {
   const lat = a.lat + (b.lat - a.lat) * frac;
   const lng = a.lng + (b.lng - a.lng) * frac;
   const dHdg = (((b.hdg || 0) - (a.hdg || 0) + 540) % 360) - 180;
-  const hdg = ((a.hdg || 0) + dHdg * frac + 360) % 360;
+  const storedHdg = ((a.hdg || 0) + dHdg * frac + 360) % 360;
+  const hdg = resolveReplayPathBearing(samples, idx, lat, lng, storedHdg);
   const spd = bothStopped ? 0 : Math.round((a.spd || 0) + ((b.spd || 0) - (a.spd || 0)) * frac);
   const km = (a.km || 0) + ((b.km || 0) - (a.km || 0)) * frac;
   const cash = (a.cash || 0) + ((b.cash || 0) - (a.cash || 0)) * frac;
