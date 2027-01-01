@@ -702,7 +702,7 @@ export default function NavMapCanvas({
           }
         }
 
-        // 2. Titremesiz 60fps kamera takibi (Tam yatay ortalama X=%50 + alt HUD üstünde ferah konum!)
+        // 2. Titremesiz 60fps kamera takibi (Tam yatay ortalama X=%50 + alt HUD/büyük göstergenin üstünde açık alanda!)
         if (isChase3dNow) {
           if (mapRotateWrapperRef.current) {
             mapRotateWrapperRef.current.style.transformOrigin = '50% 50%';
@@ -713,8 +713,8 @@ export default function NavMapCanvas({
           const mPerPx =
             (156543.03392 * Math.max(0.2, Math.cos((lat * Math.PI) / 180))) /
             Math.pow(2, targetZoom);
-          // İmleci ekranın yatay tam ortasında (%50) ve dikeyde ~%60 konumunda (alt bandın oldukça üstünde) tut!
-          const desiredScreenDownPx = Math.min(86, Math.max(48, mapH * 0.1));
+          // İmleci ekranın yatay tam ortasında (%50) ve alt HUD ile sol alt göstergenin üstünde tut!
+          const desiredScreenDownPx = Math.min(48, Math.max(20, mapH * 0.055));
           const lookAheadMeters = (desiredScreenDownPx / 1.42) * mPerPx;
           const ahead = offsetCoordAhead(lat, lng, heading, lookAheadMeters);
           map.setView(ahead, targetZoom, { animate: false });
@@ -723,7 +723,15 @@ export default function NavMapCanvas({
             mapRotateWrapperRef.current.style.transform = '';
           }
           if (autoFollowRef.current) {
-            map.setView([lat, lng], map.getZoom(), { animate: false });
+            // 2D haritada araç imlecini dikey %41 civarına alarak alt HUD ve sol alt göstergenin ASLA üzerine binmemesini sağla!
+            const z = map.getZoom();
+            const mapH = containerRef.current?.clientHeight || 720;
+            const mPerPx =
+              (156543.03392 * Math.max(0.2, Math.cos((lat * Math.PI) / 180))) /
+              Math.pow(2, z);
+            const shiftUpPx = Math.min(72, Math.max(40, mapH * 0.095));
+            const southLat = lat - (shiftUpPx * mPerPx) / 111320;
+            map.setView([southLat, lng], z, { animate: false });
           }
         }
       }
@@ -1324,15 +1332,14 @@ export default function NavMapCanvas({
         </div>
       )}
 
-      {/* Sağ Alt Harita Kontrol Düğmeleri (Şablon: Cam 3D / Katman / Konum + Sığdır & Kilitle) */}
+      {/* Sağ Kenar Harita Kontrol Düğmeleri (3D / Trafik / Katman / Konum + Sığdır & Kilitle — Üst Sağ Gösterge, Yön Tabelası ve Alt Bara ASLA Binmez!) */}
       <div
-        className={`fixed right-3 ${
+        data-testid="map-right-controls"
+        className={`fixed right-2.5 sm:right-3 ${
           isNavigating
-            ? isRealGpsTracking
-              ? 'bottom-32 sm:bottom-28 z-[960]'
-              : 'bottom-56 sm:bottom-44 z-[960]'
-            : 'bottom-24 sm:bottom-28 z-[800]'
-        } flex flex-col items-end gap-2`}
+            ? 'top-[232px] sm:top-[238px] z-[960] gap-1'
+            : 'bottom-24 sm:bottom-28 z-[800] gap-2'
+        } flex flex-col items-end`}
       >
         {!isNavigating && onToggleMapPinMode && (
           <button
@@ -1354,13 +1361,14 @@ export default function NavMapCanvas({
         {isNavigating && (
           <button
             type="button"
+            data-testid="map-3d-toggle-btn"
             onClick={handleToggleCameraMode}
             title={
               isChase3d
                 ? 'Kuşbakışı (Kuzey Yukarı) Görünüme Geç'
                 : 'Aracı Arkadan Takip Et (Google Maps 3D Sürüş Görünümü)'
             }
-            className={`w-12 py-1.5 rounded-2xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold transition ${
+            className={`w-10 sm:w-11 py-1 rounded-xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold leading-none transition ${
               isChase3d
                 ? 'bg-sky-600/90 border-sky-300/70 text-white ring-2 ring-sky-400/40'
                 : 'bg-[#0e1d35]/90 border-white/15 text-slate-100 hover:bg-[#162a4b]'
@@ -1368,12 +1376,12 @@ export default function NavMapCanvas({
           >
             {isChase3d ? (
               <>
-                <Compass className="w-4 h-4 text-white" />
+                <Compass className="w-3.5 h-3.5 text-white" />
                 <span>3D</span>
               </>
             ) : (
               <>
-                <Navigation2 className="w-4 h-4 text-sky-300" />
+                <Navigation2 className="w-3.5 h-3.5 text-sky-300" />
                 <span>3D</span>
               </>
             )}
@@ -1390,7 +1398,7 @@ export default function NavMapCanvas({
                 ? 'Trafik Durumu Katmanı AÇIK (Mavi/Yeşil/Sarı/Kırmızı — Kapatmak için tıkla)'
                 : 'Trafik Durumu Katmanı KAPALI (Açmak için tıkla)'
             }
-            className={`w-12 py-1.5 rounded-2xl border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition ${
+            className={`${isNavigating ? 'w-10 sm:w-11 py-1 rounded-xl leading-none' : 'w-12 py-1.5 rounded-2xl'} border shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[8.5px] font-extrabold transition ${
               showTrafficLayer
                 ? 'bg-[#0e1d35]/95 border-amber-400/60 text-white ring-1 ring-amber-400/35'
                 : 'bg-[#0e1d35]/80 border-white/15 text-slate-400 hover:bg-[#162a4b]'
@@ -1409,9 +1417,9 @@ export default function NavMapCanvas({
           type="button"
           onClick={onCycleMapStyle}
           title={`Harita Katmanı: ${mapStyleLabel} (Değiştirmek için tıkla)`}
-          className="w-12 py-1.5 rounded-2xl border border-white/15 bg-[#0e1d35]/90 text-slate-100 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition"
+          className={`${isNavigating ? 'w-10 sm:w-11 py-1 rounded-xl leading-none' : 'w-12 py-1.5 rounded-2xl'} border border-white/15 bg-[#0e1d35]/90 text-slate-100 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[8.5px] font-extrabold transition`}
         >
-          <Layers className="w-4 h-4 text-sky-300" />
+          <Layers className="w-3.5 h-3.5 text-sky-300" />
           <span>{mapStyleLabel}</span>
         </button>
 
@@ -1419,12 +1427,12 @@ export default function NavMapCanvas({
           type="button"
           onClick={onLocateUser}
           title="Konumumu Bul (GPS)"
-          className="relative w-12 py-1.5 rounded-2xl border border-white/15 bg-[#0e1d35]/90 text-emerald-400 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[9px] font-extrabold transition"
+          className={`relative ${isNavigating ? 'w-10 sm:w-11 py-1 rounded-xl leading-none' : 'w-12 py-1.5 rounded-2xl'} border border-white/15 bg-[#0e1d35]/90 text-emerald-400 hover:bg-[#162a4b] shadow-xl backdrop-blur-xl flex flex-col items-center justify-center gap-0.5 text-[8.5px] font-extrabold transition`}
         >
           {(isRealGpsTracking || liveGpsPos) && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-[#0e1d35]" />
+            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-400 ring-1 ring-[#0e1d35]" />
           )}
-          <LocateFixed className="w-4 h-4" />
+          <LocateFixed className="w-3.5 h-3.5" />
           <span className="text-slate-200">Konum</span>
         </button>
 
@@ -1432,9 +1440,9 @@ export default function NavMapCanvas({
           type="button"
           onClick={handleFitRoute}
           title="Rotayı Ekrana Sığdır"
-          className="w-10 h-10 self-end rounded-xl border border-white/15 bg-[#0e1d35]/90 text-slate-200 hover:bg-[#162a4b] shadow-lg backdrop-blur-xl flex items-center justify-center transition"
+          className={`${isNavigating ? 'w-8 h-8 sm:w-9 sm:h-9' : 'w-10 h-10'} self-end rounded-xl border border-white/15 bg-[#0e1d35]/90 text-slate-200 hover:bg-[#162a4b] shadow-lg backdrop-blur-xl flex items-center justify-center transition`}
         >
-          <Maximize2 className="w-4 h-4" />
+          <Maximize2 className="w-3.5 h-3.5" />
         </button>
 
         {isNavigating && (
@@ -1442,13 +1450,13 @@ export default function NavMapCanvas({
             type="button"
             onClick={onToggleAutoFollow}
             title={autoFollow ? 'Kamera Aracı Takip Ediyor' : 'Kamerayı Araca Kilitle'}
-            className={`w-10 h-10 self-end rounded-xl border shadow-lg backdrop-blur-xl flex items-center justify-center transition ${
+            className={`w-8 h-8 sm:w-9 sm:h-9 self-end rounded-xl border shadow-lg backdrop-blur-xl flex items-center justify-center transition ${
               autoFollow
                 ? 'bg-emerald-500/90 border-emerald-300 text-slate-950'
                 : 'bg-[#0e1d35]/90 border-white/15 text-slate-300'
             }`}
           >
-            <Crosshair className="w-4 h-4" />
+            <Crosshair className="w-3.5 h-3.5" />
           </button>
         )}
       </div>

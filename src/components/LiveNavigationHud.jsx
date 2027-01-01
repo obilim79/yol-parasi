@@ -689,35 +689,28 @@ export default function LiveNavigationHud({
         )}
       </div>
 
-      {/* 1D. SOL ALT KÖŞE BÜYÜK KOKPİT GÖSTERGESİ (Mod 2: Analog Büyük · Mod 3: Dijital Büyük — Tıklayınca Döngü Devam Eder!) */}
-      {isGaugeBottomLeft && (
-        <div
-          data-testid="live-bottom-left-gauge-slot"
-          className={`fixed left-3 z-[955] pointer-events-none transition-all duration-300 ${
-            isFreeDrive
-              ? 'bottom-[108px] sm:bottom-[116px]'
-              : isRealGpsTracking && !isReplayMode
-              ? 'bottom-[116px] sm:bottom-[124px]'
-              : 'bottom-[156px] sm:bottom-[166px]'
-          }`}
-        >
-          <SpeedRpmCockpitGauge
-            gaugeMode={gaugeMode}
-            onCycleMode={handleCycleGaugeMode}
-            speedVal={speedVal}
-            speedLimitKmh={speedLimitKmh}
-            speedLimitSource={roadHud?.speedLimitSource}
-            isOverspeeding={isOverspeeding}
-            physicsTelemetry={physicsTelemetry}
-          />
-        </div>
-      )}
+      {/* 2. ALT YIĞIN: ÜSTTE SOL ALT BÜYÜK KOKPİT GÖSTERGESİ (Mod 2 & 3 — HİÇBİR ZAMAN ALT BARA BİNMEZ!) + ALTTA TAKSİMETRE HUD'U */}
+      <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto flex flex-col gap-2 pointer-events-none">
+        {isGaugeBottomLeft && (
+          <div
+            data-testid="live-bottom-left-gauge-slot"
+            className="self-start pointer-events-auto transition-all duration-300"
+          >
+            <SpeedRpmCockpitGauge
+              gaugeMode={gaugeMode}
+              onCycleMode={handleCycleGaugeMode}
+              speedVal={speedVal}
+              speedLimitKmh={speedLimitKmh}
+              speedLimitSource={roadHud?.speedLimitSource}
+              isOverspeeding={isOverspeeding}
+              physicsTelemetry={physicsTelemetry}
+            />
+          </div>
+        )}
 
-      {/* 2. ALT CAM TAKSİMETRE HUD'U (KAYIT OYNATMA · SERBEST SÜRÜŞ · ROTADA TAM PRO COCKPIT + TRAFİK ÇİZELGESİ) */}
-      <div className="fixed bottom-3 left-3 right-3 z-[950] max-w-2xl mx-auto">
         <div
           data-testid="live-bottom-hud"
-          className="rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-3.5 py-2 space-y-1.5"
+          className="pointer-events-auto rounded-2xl bg-[#0c192c]/95 border border-white/15 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl px-3.5 py-2 space-y-1.5"
         >
           {isReplayMode ? (
             /* DEFTER KAYDI GERÇEK ZAMANLI YENİDEN OYNATMA OYNATICISI */
@@ -977,11 +970,11 @@ export default function LiveNavigationHud({
               </div>
 
               {/* Ana Satır: Sol Gerçekleşen (₺ YANINDA!) & Tahmin | Sağ Kalan km, Geçen Süre (canlı artar), Varış Saati | Çıkış X */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0 shrink">
                   <div
                     data-testid="live-cash-total"
-                    className="inline-flex items-baseline gap-1 whitespace-nowrap text-[22px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
+                    className="inline-flex items-baseline gap-1 whitespace-nowrap text-[21px] sm:text-3xl font-black tabular-nums text-emerald-400 leading-none"
                   >
                     <span>
                       {(Number(liveCashTotal) || 0).toLocaleString('tr-TR', {
@@ -989,9 +982,9 @@ export default function LiveNavigationHud({
                         maximumFractionDigits: 2
                       })}
                     </span>
-                    <span className="text-lg sm:text-2xl">₺</span>
+                    <span className="text-base sm:text-2xl">₺</span>
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] font-bold leading-tight">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] sm:text-[10.5px] font-bold leading-tight">
                     <span className="text-slate-300 whitespace-nowrap">Gerçekleşen</span>
                     <span className="text-slate-400 whitespace-nowrap">
                       Tahmin: {(Number(plannedEstimateCost) || 0).toLocaleString('tr-TR')} ₺
@@ -1025,22 +1018,22 @@ export default function LiveNavigationHud({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   <div className="text-right">
-                    <div className="flex items-center justify-end gap-1.5 text-base sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1 text-[15px] sm:text-xl font-black tabular-nums text-white leading-none whitespace-nowrap">
                       <Route className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span>{formatDistTr(Number(remainingKm) || 0)}</span>
-                      <span className="text-[11px] font-extrabold text-sky-300">
+                      <span className="text-[10.5px] sm:text-[11px] font-extrabold text-sky-300">
                         · {formatDurationTr(Number(remainingMin) || 0)}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
+                    <div className="mt-0.5 flex items-center justify-end gap-1 text-[9.5px] sm:text-[10.5px] font-bold text-slate-300 tabular-nums whitespace-nowrap">
                       <span
                         data-testid="live-elapsed-time"
                         className="inline-flex items-center gap-0.5 text-emerald-300"
                         title="Yolculukta geçen süre (canlı sayar)"
                       >
-                        <Clock className="w-3 h-3 text-emerald-400" />
+                        <Clock className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-400" />
                         Geçen {formatElapsedTimeTr(elapsedNavSec)}
                       </span>
                       <span

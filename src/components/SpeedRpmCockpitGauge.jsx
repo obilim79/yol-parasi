@@ -83,8 +83,8 @@ function AnalogTachometerGauge({
   }
 
   const sizeCls = large
-    ? 'w-[198px] h-[198px] sm:w-[224px] sm:h-[224px]'
-    : 'w-[132px] h-[132px] sm:w-[148px] sm:h-[148px]';
+    ? 'w-[152px] h-[152px] sm:w-[206px] sm:h-[206px]'
+    : 'w-[116px] h-[116px] sm:w-[142px] sm:h-[142px]';
 
   const gradId = large ? 'ypBezelLg' : 'ypBezelSm';
   const dialId = large ? 'ypDialLg' : 'ypDialSm';
@@ -226,26 +226,26 @@ function AnalogTachometerGauge({
           {rpmText}
         </text>
 
-        {/* Merkez Büyük Hız (43 KM/S) */}
+        {/* Merkez Büyük Hız (3 basamaklı hızda bile 140 levhasına ASLA değmez!) */}
         <text
-          x="120"
-          y="138"
+          x={speedVal >= 100 ? '111' : '118'}
+          y={speedVal >= 100 ? '137' : '139'}
           textAnchor="middle"
           fill={isOverspeeding ? '#fb7185' : '#ffffff'}
-          fontSize="41"
+          fontSize={speedVal >= 100 ? '33' : '40'}
           fontWeight="900"
           fontFamily="system-ui, -apple-system, sans-serif"
         >
           {speedVal}
         </text>
         <text
-          x="120"
+          x={speedVal >= 100 ? '111' : '118'}
           y="153"
           textAnchor="middle"
           fill={isOverspeeding ? '#fda4af' : '#94a3b8'}
-          fontSize="10.5"
+          fontSize="10"
           fontWeight="800"
-          letterSpacing="1"
+          letterSpacing="0.9"
         >
           KM/S
         </text>
@@ -253,15 +253,15 @@ function AnalogTachometerGauge({
         {/* Hızın Sağında Türkiye Hız Limiti Levhası */}
         <g>
           {isOverspeeding && (
-            <circle cx="173" cy="127" r="22" fill="none" stroke="#f43f5e" strokeWidth="2.5" strokeOpacity="0.7" />
+            <circle cx="176" cy="127" r="20.5" fill="none" stroke="#f43f5e" strokeWidth="2.4" strokeOpacity="0.7" />
           )}
-          <circle cx="173" cy="127" r="18" fill="#ffffff" stroke="#dc2626" strokeWidth="4.2" />
+          <circle cx="176" cy="127" r="16.5" fill="#ffffff" stroke="#dc2626" strokeWidth="4" />
           <text
-            x="173"
-            y="132"
+            x="176"
+            y="131.5"
             textAnchor="middle"
             fill="#0f172a"
-            fontSize={speedLimitKmh >= 100 ? '12.5' : '14'}
+            fontSize={speedLimitKmh >= 100 ? '11.5' : '13.5'}
             fontWeight="900"
             fontFamily="system-ui, -apple-system, sans-serif"
           >
@@ -354,8 +354,8 @@ function DigitalUnifiedGauge({
 }) {
   return (
     <div
-      className={`relative rounded-[22px] p-1.5 backdrop-blur-xl transition-all duration-300 select-none ${
-        large ? 'w-[208px] sm:w-[238px]' : 'w-[136px] sm:w-[150px]'
+      className={`relative rounded-[20px] backdrop-blur-xl transition-all duration-300 select-none ${
+        large ? 'w-[162px] sm:w-[216px] p-1.5' : 'w-[126px] sm:w-[146px] p-1'
       } ${
         isOverspeeding
           ? 'bg-gradient-to-b from-[#2f1020]/95 to-[#121629]/95 border-2 border-rose-500/90 shadow-[0_0_24px_rgba(244,63,94,0.52)]'
@@ -366,14 +366,14 @@ function DigitalUnifiedGauge({
       <span
         aria-hidden="true"
         className={`pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 h-[2px] rounded-full ${
-          large ? 'w-20' : 'w-12'
+          large ? 'w-16 sm:w-20' : 'w-10'
         } ${isOverspeeding ? 'bg-rose-400/90' : 'bg-sky-300/75'}`}
       />
 
       {/* ÜST HAZNE: HIZ (KM/S) + TÜRKİYE HIZ LİMİTİ LEVHASI */}
       <div
-        className={`relative rounded-2xl border flex items-center justify-between gap-1.5 ${
-          large ? 'px-3.5 py-2.5' : 'px-2 py-1.5'
+        className={`relative rounded-2xl border flex items-center justify-between gap-1 ${
+          large ? 'px-2.5 py-2 sm:px-3.5 sm:py-2.5' : 'px-1.5 py-1'
         } ${
           isOverspeeding
             ? 'bg-rose-950/45 border-rose-400/35'
@@ -383,7 +383,7 @@ function DigitalUnifiedGauge({
         <div className="flex-1 min-w-0 text-center leading-none">
           <div
             className={`font-black tabular-nums tracking-tight leading-none ${
-              large ? 'text-[44px] sm:text-[50px]' : 'text-[26px] sm:text-[30px]'
+              large ? 'text-[34px] sm:text-[48px]' : 'text-[24px] sm:text-[28px]'
             } ${
               isOverspeeding
                 ? 'text-rose-400 drop-shadow-[0_0_10px_rgba(244,63,94,0.65)]'
@@ -394,7 +394,7 @@ function DigitalUnifiedGauge({
           </div>
           <div
             className={`font-extrabold uppercase tracking-wider mt-0.5 ${
-              large ? 'text-[11px]' : 'text-[8px]'
+              large ? 'text-[9.5px] sm:text-[11px]' : 'text-[7.5px]'
             } ${isOverspeeding ? 'text-rose-300' : 'text-slate-400'}`}
           >
             km/s
@@ -417,8 +417,8 @@ function DigitalUnifiedGauge({
             })`}
             className={`relative rounded-full bg-white border-red-600 text-slate-950 font-black tabular-nums flex items-center justify-center shadow-md ${
               large
-                ? 'w-14 h-14 sm:w-16 sm:h-16 border-[5px] text-xl sm:text-2xl'
-                : 'w-10 h-10 sm:w-11 sm:h-11 border-[4px] text-sm sm:text-base'
+                ? 'w-11 h-11 sm:w-15 sm:h-15 border-[4px] sm:border-[5px] text-base sm:text-2xl'
+                : 'w-9 h-9 sm:w-11 sm:h-11 border-[3.5px] text-xs sm:text-base'
             }`}
           >
             {speedLimitKmh}
@@ -430,22 +430,22 @@ function DigitalUnifiedGauge({
       {physicsTelemetry && (
         <div
           data-testid="live-physics-telemetry"
-          className={`mt-1.5 rounded-2xl bg-[#102038]/85 border border-sky-200/15 ${
-            large ? 'px-3 py-2 space-y-2' : 'px-1.5 py-1.5 space-y-1'
+          className={`mt-1 rounded-xl bg-[#102038]/85 border border-sky-200/15 ${
+            large ? 'px-2 py-1.5 sm:px-3 sm:py-2 space-y-1.5' : 'px-1.5 py-1 space-y-1'
           }`}
         >
           {/* Satır 1: Mor Vites Rozeti + Mini Takometre + Devir */}
           <div className="flex items-center justify-between gap-1 leading-none">
             <span
-              className={`rounded-lg bg-violet-500/30 border border-violet-400/50 text-violet-200 font-black tabular-nums shrink-0 ${
-                large ? 'px-2.5 py-1 text-sm' : 'px-1.5 py-0.5 text-[9.5px]'
+              className={`rounded-md bg-violet-500/30 border border-violet-400/50 text-violet-200 font-black tabular-nums shrink-0 ${
+                large ? 'px-2 py-0.5 text-xs sm:text-sm' : 'px-1 py-0.5 text-[9px]'
               }`}
             >
               {gearLabel}
             </span>
             <span
               className={`inline-flex items-center gap-0.5 font-black tabular-nums whitespace-nowrap ${
-                large ? 'text-base sm:text-lg gap-1' : 'text-[9.5px] sm:text-[10.5px]'
+                large ? 'text-xs sm:text-base gap-1' : 'text-[9px] sm:text-[10px]'
               } ${
                 physicsTelemetry.rpmZone === 'redline'
                   ? 'text-rose-400'
@@ -454,7 +454,7 @@ function DigitalUnifiedGauge({
                   : 'text-white'
               }`}
             >
-              <MiniTachSvg className={large ? 'w-4 h-4 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
+              <MiniTachSvg className={large ? 'w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0' : 'w-2.5 h-2.5 shrink-0'} />
               <span>{rpmText}</span>
             </span>
           </div>
@@ -462,20 +462,20 @@ function DigitalUnifiedGauge({
           {/* Satır 2: Yakıt Pompası + Anlık L/100km & Eğim/Durum Rozeti */}
           <div
             className={`flex items-center justify-between gap-1 leading-none border-t border-white/10 ${
-              large ? 'pt-2' : 'pt-1'
+              large ? 'pt-1.5' : 'pt-1'
             }`}
           >
             <span
-              className={`inline-flex items-center gap-1 font-black tabular-nums text-amber-300 truncate ${
-                large ? 'text-sm sm:text-base' : 'text-[10px]'
+              className={`inline-flex items-center gap-0.5 font-black tabular-nums text-amber-300 truncate ${
+                large ? 'text-xs sm:text-sm' : 'text-[9px] sm:text-[10px]'
               }`}
             >
-              <Fuel className={large ? 'w-3.5 h-3.5 text-amber-400 shrink-0' : 'w-2.5 h-2.5 text-amber-400 shrink-0'} />
+              <Fuel className={large ? 'w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400 shrink-0' : 'w-2.5 h-2.5 text-amber-400 shrink-0'} />
               <span className="truncate">{fuelInstantText}</span>
             </span>
             <span
-              className={`rounded-md font-black truncate ${
-                large ? 'px-2 py-1 text-xs max-w-[92px]' : 'px-1 py-0.5 text-[8.5px] max-w-[54px]'
+              className={`rounded font-black truncate ${
+                large ? 'px-1.5 py-0.5 text-[10px] sm:text-xs max-w-[74px]' : 'px-1 py-0.5 text-[8px] max-w-[50px]'
               } ${tagToneClass}`}
               title={physicsTelemetry.activeTag}
             >
